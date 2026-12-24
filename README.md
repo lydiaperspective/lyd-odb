@@ -103,9 +103,28 @@ Initial illustrative screening rules (not Hyundai-specific service limits):
 
 At least three valid samples are required; missing/estimated readings and long gaps reset the evidence window. Recovery requires a sustained return toward normal with hysteresis. Disconnecting ends monitoring, not proof of recovery. The checks are advisory, not confirmed DTCs, predictions or substitutes for the vehicle's warning systems and service procedures. Real vehicle testing is required to validate and refine them. Extra polling and diagnostic operations can reduce dashboard/log sample rate; missing sensors prevent dependent rules from running. No additional control or programming commands are used.
 
+## Vehicle profiles
+
+Settings → **Vehicle profiles** supports creating, editing and switching named vehicles. The existing Tucson and all original data remain the default vehicle. Each additional vehicle has separate dashboard profiles, logging preferences, last adapter and capability reports, drive CSVs, diagnostic scans, warning history/ignored types and maintenance records. Disconnect before switching or adding a vehicle. Vehicle profiles are intentionally not deletable in this first version to prevent accidental loss of their service history. The app does not automatically infer which physical vehicle is attached; select the correct profile before connecting.
+
+## Maintenance tracker
+
+Open the **Maint.** tab, or select **Add to maintenance** on a saved fault code or warning. A prefilled order retains a snapshot of the original evidence. This is a planning record, not confirmation that any particular part needs replacement.
+
+- Create manual orders, add/edit/remove parts with quantities, optional HTTP(S) product links and unit prices, plus labour and other costs (tax, shipping, fees). Prices are entered manually in a single currency per record (CAD default); no currency conversion or automatic price fetching. Unpriced parts are clearly excluded from the known total.
+- Orders remain pending until Mark done & archive. Enter the actual service date and odometer in km to complete the order; its costs, source and photos remain in Archived.
+- Service logs record completed work such as oil changes with date, odometer, notes, optional costs/parts and photos. Archived orders are also retained independently.
+- Save an order or service log before attaching images via Android's document picker. Images are copied into private storage as JPEGs, resized to a maximum of 2560 pixels on the long edge (not byte-for-byte originals). View and remove them in the record. Records and photos stay on the device unless exported.
+
+## Full backup and restore
+
+Settings → **Backup & restore** exports a ZIP with all vehicle profiles, settings, dashboard layouts, saved adapter reports, drive and fault CSVs, diagnostic history, warning history/ignore lists, maintenance records and photos. It includes the active vehicle selection. Android Bluetooth pairings, permissions and external files are not part of the backup.
+
+Import replaces all local data with the backup after explicit confirmation; it is not a merge. Disconnect first and export your current data before restoring. The app stages the archive, checks the version, entry paths, sizes and per-file SHA-256 checksums, validates the data and referenced images, creates a local rollback snapshot and journals the replacement to recover an interrupted restore on next app startup. Backups are limited to 2 GiB of uncompressed payload and fewer than 10,000 entries; restoration needs additional free storage for staging and rollback. ZIP files are **not encrypted**, and may contain sensitive vehicle and repair details. Store them privately. Import only backups you trust.
+
 ## Testing status
 
-The project includes JVM tests covering PID decoding, capability bitmaps, missing data, fuel calculations, polling dependencies, CAN and legacy DTC decoding, malformed data, ECU identities, complete and incomplete scans, clear acknowledgements, engine-off gating, and pre-clear storage failures, capability bitmap discovery, missing pages, verified sample overrides, calculated-source availability, VIN parsing, read-only probe sequencing, warning timing, context and suppression, and dashboard profile migration, copying, deletion and source filtering. Device/vehicle testing with the actual adapter is still required.
+The project includes JVM tests covering PID decoding, capability bitmaps, missing data, fuel calculations, polling dependencies, CAN and legacy DTC decoding, malformed data, ECU identities, complete and incomplete scans, clear acknowledgements, engine-off gating, and pre-clear storage failures, capability bitmap discovery, missing pages, verified sample overrides, calculated-source availability, VIN parsing, read-only probe sequencing, warning timing, context and suppression, and dashboard profile migration, copying, deletion and source filtering, maintenance costs/completion, vehicle namespace isolation, ZIP round-trip, path validation and integrity checks. Device/vehicle testing with the actual adapter is still required.
 
 ## Obtainium and release signing
 

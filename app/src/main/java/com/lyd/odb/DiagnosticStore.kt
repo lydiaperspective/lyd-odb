@@ -10,12 +10,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Private, atomic scan snapshots survive app restarts; exported CSVs are generated on demand. */
-class DiagnosticStore(context: Context) {
-    private val root = File(context.filesDir, "diagnostics")
-    private val exportDir = File(context.filesDir, "logs")
+class DiagnosticStore(context: Context, vehicleId: String = DEFAULT_VEHICLE_ID) {
+    private val root = File(VehicleStorage(context, vehicleId).files, "diagnostics")
+    private val exportDir = File(VehicleStorage(context, vehicleId).files, "logs")
     private val _scans = MutableStateFlow<List<DiagnosticScan>>(emptyList())
     val scans = _scans.asStateFlow()
-    init {
+    init { reload() }
+    fun reload() {
         _scans.value = root.listFiles { f -> f.isFile && f.extension == "json" }
             ?.mapNotNull { runCatching { fromJson(JSONObject(AtomicFile(it).readFully().toString(Charsets.UTF_8))) }.getOrNull() }
             ?.sortedByDescending { it.time }.orEmpty()
@@ -93,7 +94,7 @@ class DiagnosticStore(context: Context) {
                     }))
             }
         })
-    private fun fromJson(o: JSONObject): DiagnosticScan {
+    internal fun fromJson(o: JSONObject): DiagnosticScan {
         val rows = o.getJSONArray("results")
         val results = (0 until rows.length()).map { i ->
             val row = rows.getJSONObject(i)

@@ -1,3 +1,4 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="vehicle_logs" path="logs/"/>
+    <files-path name="other_vehicles" path="vehicles/"/>
 </paths>

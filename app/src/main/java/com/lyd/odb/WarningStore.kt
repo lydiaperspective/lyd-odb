@@ -8,11 +8,12 @@ import org.json.JSONObject
 import java.time.Instant
 
 /** Persistent occurrences and ignored types. A disconnected or restarted app never implies recovery. */
-class WarningStore(context: Context) {
-    private val prefs = context.getSharedPreferences("vehicle_warnings", Context.MODE_PRIVATE)
+class WarningStore(context: Context, vehicleId: String = DEFAULT_VEHICLE_ID) {
+    private val prefs = VehicleStorage(context, vehicleId).preferences("vehicle_warnings")
     private val _state = MutableStateFlow(load())
     val state = _state.asStateFlow()
     init { endMonitoring() }
+    fun reload() { _state.value = load(); endMonitoring() }
 
     fun apply(events: List<WarningEvent>) {
         if (events.isEmpty()) return

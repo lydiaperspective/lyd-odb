@@ -17,7 +17,7 @@ private val warningTime = DateTimeFormatter.ofPattern("MMM d, HH:mm:ss").withZon
 
 @Composable
 internal fun WarningsScreen(connection: ConnectionState, enabled: Boolean, warnings: WarningState,
-                            dismiss: (String) -> Unit, ignore: (WarningRule) -> Unit, unignore: (WarningRule) -> Unit) {
+                            dismiss: (String) -> Unit, ignore: (WarningRule) -> Unit, unignore: (WarningRule) -> Unit, addMaintenance: (WarningRecord) -> Unit) {
     var showIgnored by rememberSaveable { mutableStateOf(false) }
     var confirmIgnore by remember { mutableStateOf<WarningRule?>(null) }
     val active = if (enabled && connection.phase == Phase.CONNECTED) warnings.active else emptyList()
@@ -66,11 +66,11 @@ internal fun WarningsScreen(connection: ConnectionState, enabled: Boolean, warni
             item { Text("Active (${active.size})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium) }
             if (active.isEmpty()) item { Text("No active app warnings. This does not confirm that the vehicle is fault-free.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             items(active, key = { it.id }) { warning ->
-                WarningCard(warning, true, { dismiss(warning.id) }, { confirmIgnore = warning.rule })
+                WarningCard(warning, true, { dismiss(warning.id) }, { confirmIgnore = warning.rule }, { addMaintenance(warning) })
             }
             item { Text("Warning history", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium) }
             if (history.isEmpty()) item { Text("No past warnings.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            items(history, key = { it.id }) { warning -> WarningCard(warning, false, {}, { confirmIgnore = warning.rule }) }
+            items(history, key = { it.id }) { warning -> WarningCard(warning, false, {}, { confirmIgnore = warning.rule }, { addMaintenance(warning) }) }
         }
     }
     confirmIgnore?.let { rule ->
@@ -81,7 +81,7 @@ internal fun WarningsScreen(connection: ConnectionState, enabled: Boolean, warni
     }
 }
 @Composable
-private fun WarningCard(warning: WarningRecord, active: Boolean, dismiss: () -> Unit, ignore: () -> Unit) {
+private fun WarningCard(warning: WarningRecord, active: Boolean, dismiss: () -> Unit, ignore: () -> Unit, addMaintenance: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.large) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(if (active) warning.rule.priority.label else warning.status.label, style = MaterialTheme.typography.labelLarge,
@@ -92,6 +92,7 @@ private fun WarningCard(warning: WarningRecord, active: Boolean, dismiss: () -> 
             Text(warning.rule.detail, style = MaterialTheme.typography.bodySmall)
             Text(warning.rule.nextStep, style = MaterialTheme.typography.bodySmall)
             warning.driveLog?.let { Text("Recording: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            OutlinedButton(onClick = addMaintenance) { Text("Add to maintenance") }
             if (active) Row {
                 TextButton(onClick = dismiss) { Text("Dismiss") }
                 TextButton(onClick = ignore) { Text("Ignore type") }

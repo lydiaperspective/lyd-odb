@@ -40,20 +40,74 @@ class ObdApplication : Application() {
         private set
     override fun onCreate() {
         super.onCreate()
+        AppBackup(this).recoverPendingRestore()
         controller = ObdController(this)
     }
 }
 
 /** Service-owned session. Main dispatcher serializes state and log lifecycle; transport runs on IO. */
 class ObdController(private val context: Context) {
-    val store = SettingsStore(context)
-    val diagnostics = DiagnosticStore(context)
-    val capabilityStore = CapabilityStore(context)
-    val warningStore = WarningStore(context)
+    val vehicles = VehicleStore(context)
+    private class VehicleData(context: Context, val id: String) {
+        val settings = SettingsStore(context, id)
+        val diagnostics = DiagnosticStore(context, id)
+        val capabilities = CapabilityStore(context, id)
+        val warnings = WarningStore(context, id)
+        val maintenance = MaintenanceStore(context, id)
+    }
+    private var data = VehicleData(context, vehicles.state.value.activeId)
+    val store get() = data.settings
+    val diagnostics get() = data.diagnostics
+    val capabilityStore get() = data.capabilities
+    val warningStore get() = data.warnings
+    val maintenanceStore get() = data.maintenance
+    val vehicleDataVersion = MutableStateFlow(0)
+    private fun loadVehicle() {
+        val id = vehicles.state.value.activeId
+        if (data.id != id) data = VehicleData(context, id)
+        else { store.reload(); diagnostics.reload(); capabilityStore.reload(); warningStore.reload(); maintenanceStore.reload() }
+        _state.value = ConnectionState()
+        refreshLogs()
+        vehicleDataVersion.value++
+    }
+    fun selectVehicle(id: String): String? {
+        if (state.value.phase != Phase.DISCONNECTED || backupBusy.value) return "Disconnect before switching vehicles."
+        return runCatching { vehicles.select(id); loadVehicle(); null }.getOrElse { it.message ?: "Could not switch vehicle" }
+    }
+    fun addVehicle(profile: VehicleProfile): String? {
+        if (state.value.phase != Phase.DISCONNECTED || backupBusy.value) return "Disconnect before adding a vehicle."
+        return runCatching { vehicles.add(profile); loadVehicle(); null }.getOrElse { it.message ?: "Could not add vehicle" }
+    }
+    fun editVehicle(profile: VehicleProfile): String? =
+        runCatching { vehicles.edit(profile); null }.getOrElse { it.message ?: "Could not update vehicle" }
+    val backupBusy = MutableStateFlow(false)
+    val backupMessage = MutableStateFlow<String?>(null)
+    fun runBackup(uri: android.net.Uri, restore: Boolean) {
+        if (state.value.phase != Phase.DISCONNECTED || backupBusy.value) {
+            backupMessage.value = "Disconnect from the vehicle before backing up or restoring."; return
+        }
+        backupBusy.value = true
+        backupMessage.value = null
+        val current = vehicles.state.value
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val backup = AppBackup(context)
+                    if (restore) backup.restore(uri, current) else backup.export(uri, current)
+                }
+                if (restore) { vehicles.reload(); loadVehicle() }
+                backupMessage.value = if (restore) "Backup restored successfully." else "Full backup exported successfully."
+            } catch (e: Exception) {
+                backupMessage.value = "Backup ${if (restore) "restore" else "export"} failed: ${e.message ?: "Unknown error"}"
+            } finally {
+                backupBusy.value = false
+            }
+        }
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(ConnectionState())
     val state = _state.asStateFlow()
-    private val directory = File(context.filesDir, "logs")
+    private val directory get() = File(VehicleStorage(context, data.id).files, "logs")
     private val _logs = MutableStateFlow<List<SavedLog>>(emptyList())
     val logs = _logs.asStateFlow()
     private var session: Job? = null
@@ -74,6 +128,7 @@ class ObdController(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun connect(address: String, onEnded: () -> Unit) {
+        if (backupBusy.value) { onEnded(); return }
         disconnect()
         _state.value = ConnectionState(Phase.CONNECTING, "Connecting to adapter…")
         val link = ElmTransport()

@@ -24,10 +24,12 @@ data class ObdSettings(
     // Poll the active profile's pages, so swiping need not wait for a new polling sweep.
     val gauges: List<Gauge> get() = dashboards.active.pages.flatMap { it.gauges }
 }
-class SettingsStore(context: Context) {
-    private val prefs = context.getSharedPreferences("obd_settings", Context.MODE_PRIVATE)
+class SettingsStore(context: Context, vehicleId: String = DEFAULT_VEHICLE_ID) {
+    private val prefs = VehicleStorage(context, vehicleId).preferences("obd_settings")
     private val _settings = MutableStateFlow(load())
     val settings = _settings.asStateFlow()
+
+    fun reload() { _settings.value = load() }
 
     private fun decodeGauges(raw: JSONArray): List<Gauge> = (0 until raw.length()).mapNotNull { i ->
         runCatching {

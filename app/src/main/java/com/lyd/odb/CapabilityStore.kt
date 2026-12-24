@@ -8,10 +8,12 @@ import org.json.JSONObject
 import java.time.Instant
 
 /** Adapter/VIN-scoped capability history. Only a VIN hash and last six characters are stored. */
-class CapabilityStore(context: Context) {
-    private val prefs = context.getSharedPreferences("adapter_capabilities", Context.MODE_PRIVATE)
+class CapabilityStore(context: Context, vehicleId: String = DEFAULT_VEHICLE_ID) {
+    private val prefs = VehicleStorage(context, vehicleId).preferences("adapter_capabilities")
     private val _reports = MutableStateFlow(load())
     val reports = _reports.asStateFlow()
+
+    fun reload() { _reports.value = load() }
 
     fun lastFor(address: String?): CapabilityReport? = _reports.value.firstOrNull { it.address == address }
     fun matching(address: String, identity: VehicleIdentity?): CapabilityReport? =

@@ -24,7 +24,8 @@ fun DiagnosticsScreen(
     clearCodes: () -> Unit,
     export: (DiagnosticScan) -> Unit,
     exportAll: () -> Unit,
-    delete: (String) -> Unit
+    delete: (String) -> Unit,
+    addMaintenance: (DiagnosticScan, FaultCategory, Fault) -> Unit
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val accent = MaterialTheme.colorScheme.primary
@@ -106,6 +107,7 @@ fun DiagnosticsScreen(
                             fault.ecu?.let { Text("ECU $it", color = muted, style = MaterialTheme.typography.labelSmall) }
                         }
                         Text(FaultDecoder.description(fault.code) ?: "Description not bundled; verify this code for your vehicle.", color = muted)
+                        OutlinedButton(onClick = { addMaintenance(selected, result.category, fault) }) { Text("Add to maintenance") }
                     }
                     if (result.category == FaultCategory.PERMANENT) {
                         Text("Permanent codes are removed by the ECU after successful monitor checks, not by the clear button.", color = muted, style = MaterialTheme.typography.bodySmall)

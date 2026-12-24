@@ -3,6 +3,7 @@ package com.lyd.odb
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.time.Instant
@@ -65,6 +67,16 @@ class MainActivity : ComponentActivity() {
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) loadAdapters() else adaptersError = "Bluetooth connection permission is required. You can enable it in Android app settings."
     }
+    private var restoreUri by mutableStateOf<Uri?>(null)
+    private val exportBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        uri?.let { controller.runBackup(it, false) }
+    }
+    private val importBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        restoreUri = uri
+    }
+    private fun chooseBackupDestination() = exportBackup.launch("lyd-odb-backup-${java.time.LocalDate.now()}.zip")
+    private fun chooseBackupSource() = importBackup.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* Foreground service may run even if denied. */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,7 +84,29 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = appColors) {
-                ObdApp(controller, ::openPicker, ::disconnect, ::share, ::shareCapabilities, ::toast)
+                val version by controller.vehicleDataVersion.collectAsState()
+                val registry by controller.vehicles.state.collectAsState()
+                val busy by controller.backupBusy.collectAsState()
+                val backupMessage by controller.backupMessage.collectAsState()
+                key(registry.activeId, version) {
+                    ObdApp(controller, ::openPicker, ::disconnect, ::share, ::shareCapabilities, ::toast, ::chooseBackupDestination, ::chooseBackupSource)
+                }
+                if (busy) AlertDialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+                    title = { Text("Processing backup…") },
+                    text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("Keep the app open until this finishes.")
+                    } }, confirmButton = {})
+                backupMessage?.let { result ->
+                    AlertDialog(onDismissRequest = { controller.backupMessage.value = null }, title = { Text("Backup & restore") },
+                        text = { Text(result) }, confirmButton = { TextButton(onClick = { controller.backupMessage.value = null }) { Text("OK") } })
+                }
+                restoreUri?.let { uri ->
+                    AlertDialog(onDismissRequest = { restoreUri = null }, title = { Text("Replace all app data?") },
+                        text = { Text("Import replaces every vehicle profile, dashboard, setting, log, warning, fault scan, maintenance record and photo with those in this ZIP. Export a current backup first. The file is validated before replacement.") },
+                        confirmButton = { Button(onClick = { restoreUri = null; controller.runBackup(uri, true) }) { Text("Restore backup") } },
+                        dismissButton = { TextButton(onClick = { restoreUri = null }) { Text("Cancel") } })
+                }
                 if (pickerOpen) AdapterPicker(adapters, adaptersError, controller.store.settings.collectAsState().value.adapterAddress,
                     onRefresh = ::openPicker,
                     onPair = { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
@@ -156,10 +190,11 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Tab(val label: String, val symbol: String) {
-    DASHBOARD("Dashboard", "◴"), FAULTS("Faults", "⚠"), WARNINGS("Warnings", "!"), LOGS("Logs", "▤"), SETTINGS("Settings", "⚙")
+    DASHBOARD("Dashboard", "◴"), FAULTS("Faults", "⚠"), WARNINGS("Warnings", "!"), LOGS("Logs", "▤"), MAINTENANCE("Maint.", "🔧"), SETTINGS("Settings", "⚙")
 }
 @Composable
-private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnect: () -> Unit, onShare: (String) -> Unit, onShareCapabilities: (CapabilityReport) -> Unit, onMessage: (String) -> Unit) {
+private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnect: () -> Unit, onShare: (String) -> Unit, onShareCapabilities: (CapabilityReport) -> Unit, onMessage: (String) -> Unit, onExportBackup: () -> Unit, onImportBackup: () -> Unit) {
+    val registry by controller.vehicles.state.collectAsState()
     val state by controller.state.collectAsState()
     val settings by controller.store.settings.collectAsState()
     val logs by controller.logs.collectAsState()
@@ -173,6 +208,7 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
         Phase.CONNECTING -> emptyMap()
     })
     var tab by rememberSaveable { mutableStateOf(Tab.DASHBOARD) }
+    var maintenanceDraft by remember { mutableStateOf<MaintenanceRecord?>(null) }
     Scaffold(
         containerColor = appColors.background,
         bottomBar = {
@@ -183,7 +219,7 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
                             if (item == Tab.WARNINGS && warnings.active.isNotEmpty())
                                 BadgedBox(badge = { Badge { Text(warnings.active.size.toString()) } }) { Text(item.symbol, fontSize = 23.sp) }
                             else Text(item.symbol, fontSize = 23.sp)
-                        }, label = { Text(item.label, fontSize = 11.sp, maxLines = 1) })
+                        }, label = { Text(item.label, fontSize = 10.sp, maxLines = 1) })
                 }
             }
         }
@@ -192,7 +228,7 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
             Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("LYD OBD", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
-                    Text("2014 Hyundai Tucson GLS • 2.0L", style = MaterialTheme.typography.bodySmall, color = Muted)
+                    Text(registry.active.name, style = MaterialTheme.typography.bodySmall, color = Muted)
                 }
                 if (state.phase == Phase.DISCONNECTED) Button(onClick = onConnect) { Text("Connect") }
                 else OutlinedButton(onClick = onDisconnect) { Text(if (state.phase == Phase.CONNECTING) "Cancel" else "Disconnect") }
@@ -203,7 +239,13 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
                 when (tab) {
                     Tab.DASHBOARD -> Dashboard(settings, state, dashboardSignals, controller.store, { controller.startLog()?.let(onMessage) }, controller::stopLog)
                     Tab.WARNINGS -> WarningsScreen(state, settings.monitorWarnings, warnings,
-                        controller::dismissWarning, controller::ignoreWarning, controller::unignoreWarning)
+                        controller::dismissWarning, controller::ignoreWarning, controller::unignoreWarning, addMaintenance = { warning ->
+                            maintenanceDraft = MaintenanceRecord(kind = MaintenanceKind.ORDER, title = warning.rule.title,
+                                source = MaintenanceSource("Warning", warning.rule.name, "${warning.detectedAt} • ${warning.evidence}\n${warning.rule.detail}\nWarning occurrence: ${warning.id}"),
+                                notes = warning.rule.nextStep)
+                            tab = Tab.MAINTENANCE
+                        })
+                    Tab.MAINTENANCE -> MaintenanceScreen(controller.maintenanceStore, maintenanceDraft, { maintenanceDraft = null }, onMessage)
                     Tab.LOGS -> LogsScreen(state, logs, { controller.startLog()?.let(onMessage) }, controller::stopLog, onShare, {
                         if (controller.deleteLog(it)) onMessage("Log deleted") else onMessage("Unable to delete log")
                     })
@@ -212,10 +254,18 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
                         clearCodes = { controller.requestClearCodes()?.let(onMessage) },
                         export = { scan -> runCatching { controller.diagnostics.export(scan) }.onSuccess(onShare).onFailure { onMessage("Export failed: ${it.message}") } },
                         exportAll = { runCatching { controller.diagnostics.exportAll() }.onSuccess(onShare).onFailure { onMessage("Export failed: ${it.message}") } },
-                        delete = { id -> if (!controller.diagnostics.delete(id)) onMessage("Unable to delete scan") })
+                        delete = { id -> if (!controller.diagnostics.delete(id)) onMessage("Unable to delete scan") },
+                        addMaintenance = { scan, category, fault ->
+                            maintenanceDraft = MaintenanceRecord(kind = MaintenanceKind.ORDER, title = "Investigate ${fault.code}",
+                                source = MaintenanceSource("Fault code", fault.code,
+                                    "${category.label} • ${scan.time} • Scan ${scan.id}" + (fault.ecu?.let { " • ECU $it" } ?: "") + "\n" +
+                                        (FaultDecoder.description(fault.code) ?: "Verify the code for this vehicle.")),
+                                notes = "Diagnose before replacing parts.")
+                            tab = Tab.MAINTENANCE
+                        })
                     Tab.SETTINGS -> SettingsScreen(settings, state, controller.store, onConnect,
                         lastReport,
-                        { controller.requestCapabilityTest()?.let(onMessage) }, onShareCapabilities)
+                        { controller.requestCapabilityTest()?.let(onMessage) }, onShareCapabilities, controller, onMessage, onExportBackup, onImportBackup)
                 }
             }
         }
@@ -306,7 +356,8 @@ private fun Dial(signal: Signal, value: Double?) {
 
 @Composable
 private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: SettingsStore, onConnect: () -> Unit,
-                           lastReport: CapabilityReport?, testCapabilities: () -> Unit, shareCapabilities: (CapabilityReport) -> Unit) {
+                           lastReport: CapabilityReport?, testCapabilities: () -> Unit, shareCapabilities: (CapabilityReport) -> Unit,
+                           controller: ObdController, onMessage: (String) -> Unit, exportBackup: () -> Unit, importBackup: () -> Unit) {
     val report = state.capabilityReport ?: lastReport
     val statuses = when (state.phase) {
         Phase.CONNECTED -> state.capabilities
@@ -317,10 +368,8 @@ private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: Settin
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
         item { Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
         item {
-            Section("Vehicle") {
-                Text("2014 Hyundai Tucson GLS", fontWeight = FontWeight.SemiBold)
-                Text("2.0L gasoline • FWD • 6-speed manual", color = Muted)
-                Text("Standard OBD-II • Metric units", color = Muted)
+            Section("Vehicle profiles") {
+                VehiclePanel(controller, state.phase, onMessage)
             }
         }
         item {
@@ -406,6 +455,15 @@ private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: Settin
         item {
             Section("Fuel economy") {
                 Text("Uses ECU fuel rate when available. Otherwise, estimates fuel use from mass airflow and gasoline assumptions. Economy is unavailable while stationary; if neither fuel rate nor airflow is reported, it is unavailable altogether.", style = MaterialTheme.typography.bodySmall, color = Muted)
+            }
+        }
+        item {
+            Section("Backup & restore") {
+                Text("Export a ZIP of every vehicle and all local app data, including photos. Backups are not encrypted; keep them somewhere private.", style = MaterialTheme.typography.bodySmall)
+                val offline = state.phase == Phase.DISCONNECTED
+                OutlinedButton(onClick = exportBackup, enabled = offline, modifier = Modifier.fillMaxWidth()) { Text("Export full backup") }
+                OutlinedButton(onClick = importBackup, enabled = offline, modifier = Modifier.fillMaxWidth()) { Text("Import full backup") }
+                if (!offline) Text("Disconnect before exporting or importing.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
         item {
