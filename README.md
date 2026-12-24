@@ -2,7 +2,7 @@
 
 An Android OBD-II live dashboard and data logger, developed for the owner's **2014 Hyundai Tucson GLS, 2.0 L gasoline, front-wheel drive, six-speed manual**. Written in Kotlin with Jetpack Compose.
 
-## First version (0.1.0)
+## Features
 
 - Connect to a paired Bluetooth Classic serial-port (SPP) ELM327-compatible adapter; automatic OBD protocol selection.
 - Discover SAE Mode 01 PIDs reported by the connected ECU, including additional PID pages.
@@ -10,6 +10,9 @@ An Android OBD-II live dashboard and data logger, developed for the owner's **20
 - Select which signals are recorded and the target sampling interval (250 ms–5 s). Only selected logging columns are saved; live display signals and calculation dependencies may also be queried.
 - Start/stop a recording manually; background connection via a foreground service, with a partial wake lock only while recording. CSV files are local and can be exported or deleted from Logs.
 - Metric units (km/h, °C, L/h, L/100 km); unknown and unsupported values are not fabricated.
+- Generic OBD-II diagnostic fault codes: stored/confirmed (03), pending (07) and permanent (0A), MIL status and reported stored-code count (0101).
+- Saved, timestamped fault scans linked to the active drive log, common offline descriptions, individual/history CSV export, and separately configurable automatic scans on connect and during recordings.
+- Confirmed Mode 04 clearing with engine-off/stationary checks, a saved pre-clear record, acknowledgement detection and automatic post-clear scan.
 
 ## Setup and use
 
@@ -17,7 +20,8 @@ An Android OBD-II live dashboard and data logger, developed for the owner's **20
 2. Plug the adapter into the vehicle's OBD-II port. Pair it in Android's Bluetooth settings.
 3. With the car parked and ignition on, open LYD OBD, tap **Connect**, grant Nearby devices permission, and choose the paired adapter. Notification permission is recommended for connection/recording status.
 4. Use **Edit layout** or **+ Add display** to create your dashboard. In **Settings**, choose the fields to log. Start a recording, then stop it before exporting from **Logs**.
-5. Disconnect the app and remove the adapter when not in use, especially if it remains powered with the ignition off.
+5. Open **Faults** to inspect the latest scan, scan manually, view previous scans or export a fault-code CSV. In Settings, disable automatic fault scans independently for connection and recording if desired.
+6. Disconnect the app and remove the adapter when not in use, especially if it remains powered with the ignition off.
 
 Use or adjust the app only when safely parked. No internet access is required or requested by the app.
 
@@ -39,20 +43,29 @@ gradle testDebugUnitTest assembleDebug
 
 APK: `app/build/outputs/apk/debug/app-debug.apk`. CI executes the decoder tests and produces the debug APK automatically on main. Signed GitHub Releases are automated once the repository signing secrets are configured.
 
-## Diagnostics roadmap
+## Fault-code diagnostics
 
-The first release intentionally sends only standard read-only Mode 01 queries (plus adapter setup commands). The separate transport and protocol layers are designed for later diagnostic features:
+The **Faults** tab reads the standard emissions-related trouble-code services (SAE J1979 Modes 03, 07, 0A) and the malfunction indicator lamp (MIL) status and reported stored count via PID 01. It decodes P/C/B/U code families, legacy reply padding, CAN code counts, multi-frame CAN messages and ECU identifiers when returned. Multiple ECU replies are kept separate when identifiers are available. Unsupported, malformed and absent responses are distinguished from genuine zero-code responses. Common generic code descriptions are bundled, but this is not an exhaustive or manufacturer-specific lookup.
 
-1. Read stored, pending and permanent emission-related trouble codes (Modes 03, 07, 0A), freeze-frame data, and readiness monitor status.
-2. Add code descriptions, report exports and historical comparisons. Explicit confirmation before any future code clearing (which can reset readiness data).
-3. Research Hyundai-specific modules, supported diagnostic services and adapter requirements using verified vehicle/ECU documentation; add read-only ABS, SRS and other modules where support is verified.
-4. Consider controlled service tests and actuator commands only after identifying the exact ECU and adapter capabilities, documenting preconditions, and validating with a real vehicle. No generic unverified command terminal or ECU programming.
+By default a scan is saved on connection and at the start of each recording, then approximately every 60 seconds during recording. These two automatic options are independently configurable in Settings. A scan temporarily pauses live polling; the CSV timestamps reflect the gap. Fault scans are separate from the telemetry CSV, can be exported individually or together, and include the matching drive filename when recorded during a drive. Exports include timestamp, scan reason, diagnostic category, status, ECU (when provided), fault code, description, clear outcome and raw reply.
+
+### Clearing fault codes
+
+Only clear codes after addressing the underlying issue. Safely park with the parking brake engaged, ignition ON and engine OFF; stop recording first. Tap **Clear codes** in Faults and explicitly confirm. The app checks fresh RPM and vehicle speed, saves a pre-clear snapshot, checks RPM and speed again, records the clear attempt, then sends the standard Mode 04 request once. A missing speed/RPM reading, a running or moving vehicle, an incomplete stored-code scan, or a storage error prevents the clear request. No automatic clearing or automatic retry. The prior scan remains in history, and an after-clear scan is saved if the connection remains available. A missing acknowledgement is reported as unconfirmed, not as a successful clear.
+
+Mode 04 may also erase freeze-frame/test results and reset emissions readiness; it does not repair the underlying issue. Permanent codes are not directly cleared by a scan tool. See [ELM327 reference, trouble code reading and resetting](https://www.elmelectronics.com/wp-content/uploads/2017/04/ELM327L_DSB.pdf) and [Permanent Diagnostic Trouble Codes](https://www.bar.ca.gov/arsc/newsletters/newsletter/fall-2019/permanent-diagnostic-trouble-codes).
+
+### Diagnostics roadmap
+
+1. Add freeze-frame data, individual readiness monitors, mode 06 test results and an expanded code-description index.
+2. Research Hyundai-specific modules, supported diagnostic services and adapter requirements using verified vehicle/ECU documentation; add read-only ABS, SRS and other modules where support is verified.
+3. Consider controlled service tests and actuator commands only after identifying the exact ECU and adapter capabilities, documenting preconditions, and validating with a real vehicle. No generic unverified command terminal or ECU programming.
 
 Standard ELM327 Bluetooth Classic is the initial transport. BLE-only and Wi-Fi adapters are not supported yet. Manufacturer-specific diagnostics often require different protocols or more capable adapters. Do not assume a cheap OBD reader can perform all functions of a professional scan tool.
 
 ## Testing status
 
-The project includes JVM tests covering PID decoding, capability bitmaps, missing data, fuel calculations, and polling dependencies. Device/vehicle testing with the actual adapter is still required.
+The project includes JVM tests covering PID decoding, capability bitmaps, missing data, fuel calculations, polling dependencies, CAN and legacy DTC decoding, malformed data, ECU identities, complete and incomplete scans, clear acknowledgements, engine-off gating, and pre-clear storage failures. Device/vehicle testing with the actual adapter is still required.
 
 ## Obtainium and release signing
 

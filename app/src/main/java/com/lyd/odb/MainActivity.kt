@@ -134,13 +134,14 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Tab(val label: String, val symbol: String) {
-    DASHBOARD("Dashboard", "◴"), LOGS("Logs", "▤"), SETTINGS("Settings", "⚙")
+    DASHBOARD("Dashboard", "◴"), FAULTS("Faults", "⚠"), LOGS("Logs", "▤"), SETTINGS("Settings", "⚙")
 }
 @Composable
 private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnect: () -> Unit, onShare: (String) -> Unit, onMessage: (String) -> Unit) {
     val state by controller.state.collectAsState()
     val settings by controller.store.settings.collectAsState()
     val logs by controller.logs.collectAsState()
+    val scans by controller.diagnostics.scans.collectAsState()
     var tab by rememberSaveable { mutableStateOf(Tab.DASHBOARD) }
     Scaffold(
         containerColor = appColors.background,
@@ -170,6 +171,12 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
                     Tab.LOGS -> LogsScreen(state, logs, { controller.startLog()?.let(onMessage) }, controller::stopLog, onShare, {
                         if (controller.deleteLog(it)) onMessage("Log deleted") else onMessage("Unable to delete log")
                     })
+                    Tab.FAULTS -> DiagnosticsScreen(state, scans,
+                        scanNow = { controller.requestFaultScan()?.let(onMessage) },
+                        clearCodes = { controller.requestClearCodes()?.let(onMessage) },
+                        export = { scan -> runCatching { controller.diagnostics.export(scan) }.onSuccess(onShare).onFailure { onMessage("Export failed: ${it.message}") } },
+                        exportAll = { runCatching { controller.diagnostics.exportAll() }.onSuccess(onShare).onFailure { onMessage("Export failed: ${it.message}") } },
+                        delete = { id -> if (!controller.diagnostics.delete(id)) onMessage("Unable to delete scan") })
                     Tab.SETTINGS -> SettingsScreen(settings, state, controller.store, onConnect)
                 }
             }
@@ -191,7 +198,7 @@ private fun ConnectionStrip(state: ConnectionState) {
                     Text("$supported supported signals" + (state.sweepMs?.let { " • last sweep ${it} ms" } ?: ""), color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            if (state.phase == Phase.CONNECTING) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Amber)
+            if (state.phase == Phase.CONNECTING || state.diagnosticBusy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Amber)
             if (state.logging) Text("● REC", color = Amber, fontWeight = FontWeight.Bold)
         }
     }
@@ -209,7 +216,7 @@ private fun Dashboard(s: ObdSettings, state: ConnectionState, store: SettingsSto
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (state.logging) Button(onClick = stopLog, colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black)) { Text("Stop recording") }
-            else Button(onClick = startLog, enabled = state.phase == Phase.CONNECTED) { Text("Start recording") }
+            else Button(onClick = startLog, enabled = state.phase == Phase.CONNECTED && !state.diagnosticBusy) { Text("Start recording") }
             OutlinedButton(onClick = { add = true }) { Text("+ Add display") }
         }
         Spacer(Modifier.height(10.dp))
@@ -251,6 +258,7 @@ private fun GaugeCard(gauge: Gauge, reading: Reading?, state: ConnectionState, e
     val signal = gauge.signal
     val status = when {
         state.phase != Phase.CONNECTED -> "Offline"
+        state.diagnosticBusy -> "Diagnostic scan"
         !ObdProtocol.available(signal, state.supported) -> "Not supported"
         reading == null && signal == Signal.ECONOMY && state.readings[Signal.SPEED]?.value == 0.0 -> "Stationary"
         reading == null -> "No reading"
@@ -391,12 +399,30 @@ private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: Settin
             }
         }
         item {
+            Section("Fault-code logging") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Scan on connection")
+                        Text("Save stored, pending and permanent codes when connecting.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = s.scanOnConnect, onCheckedChange = { value -> store.update { it.copy(scanOnConnect = value) } })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Scan during recording")
+                        Text("At recording start and every 60 seconds; may briefly interrupt live samples.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = s.scanWhileRecording, onCheckedChange = { value -> store.update { it.copy(scanWhileRecording = value) } })
+                }
+            }
+        }
+        item {
             Section("Fuel economy") {
                 Text("Uses ECU fuel rate when available. Otherwise, estimates fuel use from mass airflow and gasoline assumptions. Economy is unavailable while stationary; if neither fuel rate nor airflow is reported, it is unavailable altogether.", style = MaterialTheme.typography.bodySmall, color = Muted)
             }
         }
         item {
-            Text("Use and configure the dashboard only while safely parked. This version sends standard read-only OBD queries, not actuator or ECU programming commands.", style = MaterialTheme.typography.bodySmall, color = Muted)
+            Text("Use and configure the dashboard only while safely parked. Standard OBD diagnostics; clearing codes requires explicit confirmation. No actuator or ECU programming commands.", style = MaterialTheme.typography.bodySmall, color = Muted)
         }
     }
 }
@@ -420,7 +446,7 @@ private fun LogsScreen(state: ConnectionState, logs: List<SavedLog>, start: () -
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Drive logs", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 if (state.logging) Button(onClick = stop) { Text("Stop") }
-                else Button(onClick = start, enabled = state.phase == Phase.CONNECTED) { Text("Record") }
+                else Button(onClick = start, enabled = state.phase == Phase.CONNECTED && !state.diagnosticBusy) { Text("Record") }
             }
         }
         item {

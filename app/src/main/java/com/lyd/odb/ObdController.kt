@@ -21,7 +21,9 @@ data class ConnectionState(
     val sweepMs: Long? = null,
     val logging: Boolean = false,
     val samples: Long = 0,
-    val activeLog: String? = null
+    val activeLog: String? = null,
+    val diagnosticBusy: Boolean = false,
+    val diagnosticMessage: String? = null
 )
 data class SavedLog(val name: String, val bytes: Long, val modified: Long)
 data class Adapter(val name: String, val address: String)
@@ -38,6 +40,7 @@ class ObdApplication : Application() {
 /** Service-owned session. Main dispatcher serializes state and log lifecycle; transport runs on IO. */
 class ObdController(private val context: Context) {
     val store = SettingsStore(context)
+    val diagnostics = DiagnosticStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(ConnectionState())
     val state = _state.asStateFlow()
@@ -48,6 +51,8 @@ class ObdController(private val context: Context) {
     private var transport: ElmTransport? = null
     private var writer: BufferedWriter? = null
     private var logSignals = emptyList<Signal>()
+    private enum class DiagnosticAction { READ, CLEAR }
+    private var queuedDiagnostic: DiagnosticAction? = null
     init { refreshLogs() }
 
     @SuppressLint("MissingPermission")
@@ -71,7 +76,39 @@ class ObdController(private val context: Context) {
                 val supported = link.initialize()
                 _state.value = ConnectionState(Phase.CONNECTED, "Connected to vehicle", supported)
                 store.update { it.copy(adapterAddress = address) }
+                val runner = DiagnosticRunner({ command -> link.command(command) }, diagnostics::save)
+                var connectionScanPending = true
+                var lastScannedDrive: String? = null
+                var lastRecordingScan = 0L
                 while (isActive) {
+                    val config = store.settings.value
+                    val drive = state.value.activeLog
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val action = queuedDiagnostic
+                    queuedDiagnostic = null
+                    val autoReason = when {
+                        connectionScanPending && config.scanOnConnect -> ScanReason.CONNECT
+                        drive != null && config.scanWhileRecording &&
+                            (lastScannedDrive != drive || now - lastRecordingScan >= 60_000L) -> ScanReason.RECORDING
+                        else -> null
+                    }
+                    connectionScanPending = false
+                    if (action != null || autoReason != null) {
+                        _state.update { it.copy(diagnosticBusy = true, diagnosticMessage = if (action == DiagnosticAction.CLEAR) "Checking preconditions and saving codes…" else "Reading fault codes…",
+                            message = if (action == DiagnosticAction.CLEAR) "Clearing codes…" else "Scanning fault codes…", readings = emptyMap(), lastUpdate = null) }
+                        val message = if (action == DiagnosticAction.CLEAR) {
+                            runner.clear()
+                        } else {
+                            val scan = runner.scan(if (action == DiagnosticAction.READ) ScanReason.MANUAL else checkNotNull(autoReason), drive)
+                            if (scan.fullyResponded) "Scan saved • ${scan.uniqueCodes} unique codes reported"
+                            else "Scan saved • ${scan.uniqueCodes} codes; some responses incomplete or unavailable"
+                        }
+                        if (drive != null) {
+                            lastScannedDrive = drive
+                            lastRecordingScan = android.os.SystemClock.elapsedRealtime()
+                        }
+                        _state.update { it.copy(diagnosticBusy = false, diagnosticMessage = message, message = "Connected to vehicle") }
+                    }
                     val settings = store.settings.value
                     val started = android.os.SystemClock.elapsedRealtime()
                     val recordingAtStart = writer
@@ -93,7 +130,8 @@ class ObdController(private val context: Context) {
             } catch (e: Exception) {
                 if (transport === link) {
                     stopLog()
-                    _state.value = ConnectionState(message = e.message ?: "Connection failed")
+                    _state.value = ConnectionState(message = e.message ?: "Connection failed",
+                        diagnosticMessage = if (state.value.diagnosticBusy) "Diagnostic operation interrupted; check saved scan history." else state.value.diagnosticMessage)
                 }
             } finally {
                 link.close()
@@ -109,6 +147,7 @@ class ObdController(private val context: Context) {
     fun disconnect() {
         val old = transport
         transport = null
+        queuedDiagnostic = null
         session?.cancel()
         session = null
         old?.close()
@@ -116,9 +155,23 @@ class ObdController(private val context: Context) {
         _state.value = ConnectionState()
     }
 
+    fun requestFaultScan(): String? = queueDiagnostic(DiagnosticAction.READ)
+    fun requestClearCodes(): String? = queueDiagnostic(DiagnosticAction.CLEAR)
+
+    private fun queueDiagnostic(action: DiagnosticAction): String? {
+        val s = state.value
+        if (s.phase != Phase.CONNECTED) return "Connect to the vehicle first."
+        if (s.diagnosticBusy) return "A diagnostic operation is already running."
+        if (action == DiagnosticAction.CLEAR && s.logging) return "Stop recording before clearing fault codes."
+        queuedDiagnostic = action
+        _state.update { it.copy(diagnosticBusy = true, diagnosticMessage = "Diagnostic request queued…") }
+        return null
+    }
+
     fun startLog(): String? {
         if (state.value.phase != Phase.CONNECTED) return "Connect to the vehicle first."
         if (writer != null) return null
+        if (state.value.diagnosticBusy) return "Wait for the diagnostic operation to finish."
         val selected = store.settings.value.logged
         if (selected.isEmpty()) return "Select at least one logging signal in Settings."
         if (selected.none { ObdProtocol.available(it, state.value.supported) }) return "None of the selected log signals are reported by this ECU."
@@ -171,7 +224,7 @@ class ObdController(private val context: Context) {
     }
 
     fun refreshLogs() {
-        _logs.value = directory.listFiles { f -> f.isFile && f.extension == "csv" }?.map {
+        _logs.value = directory.listFiles { f -> f.isFile && f.extension == "csv" && f.name.startsWith("drive-") }?.map {
             SavedLog(it.name, it.length(), it.lastModified())
         }?.sortedByDescending { it.modified } ?: emptyList()
     }

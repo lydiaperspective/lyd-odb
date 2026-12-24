@@ -18,7 +18,9 @@ data class ObdSettings(
         Gauge(signal = Signal.COOLANT, type = DisplayType.NUMBER)
     ),
     val intervalMs: Long = 1000,
-    val adapterAddress: String? = null
+    val adapterAddress: String? = null,
+    val scanOnConnect: Boolean = true,
+    val scanWhileRecording: Boolean = true
 )
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("obd_settings", Context.MODE_PRIVATE)
@@ -37,7 +39,8 @@ class SettingsStore(context: Context) {
             }
         }.getOrDefault(defaults.gauges)
         val logged = prefs.getStringSet("logged", null)?.mapNotNull { runCatching { Signal.valueOf(it) }.getOrNull() }?.toSet() ?: defaults.logged
-        return ObdSettings(logged, gauges, prefs.getLong("interval", 1000).coerceIn(250, 5000), prefs.getString("adapter", null))
+        return ObdSettings(logged, gauges, prefs.getLong("interval", 1000).coerceIn(250, 5000), prefs.getString("adapter", null),
+            prefs.getBoolean("scan_on_connect", true), prefs.getBoolean("scan_while_recording", true))
     }
 
     fun update(transform: (ObdSettings) -> ObdSettings) {
@@ -46,6 +49,7 @@ class SettingsStore(context: Context) {
         val gauges = JSONArray()
         s.gauges.forEach { gauges.put(JSONObject().put("id", it.id).put("signal", it.signal.name).put("type", it.type.name)) }
         prefs.edit().putString("gauges", gauges.toString()).putStringSet("logged", s.logged.map { it.name }.toSet())
-            .putLong("interval", s.intervalMs).putString("adapter", s.adapterAddress).apply()
+            .putLong("interval", s.intervalMs).putString("adapter", s.adapterAddress)
+            .putBoolean("scan_on_connect", s.scanOnConnect).putBoolean("scan_while_recording", s.scanWhileRecording).apply()
     }
 }
