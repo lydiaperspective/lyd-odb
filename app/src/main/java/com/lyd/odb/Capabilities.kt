@@ -107,6 +107,9 @@ object CapabilityLogic {
         return base + (Signal.FUEL_RATE to fuel) + (Signal.ECONOMY to and(fuel, status(Signal.SPEED)))
     }
 
+    fun verifiedDashboardSignals(statuses: Map<Signal, CapabilityStatus>): List<Signal> =
+        Signal.entries.filter { statuses[it] == CapabilityStatus.VERIFIED }
+
     fun enabledSelection(preferred: Set<Signal>, statuses: Map<Signal, CapabilityStatus>): Set<Signal> =
         preferred.filterNot { statuses[it] == CapabilityStatus.UNAVAILABLE }.toSet()
 

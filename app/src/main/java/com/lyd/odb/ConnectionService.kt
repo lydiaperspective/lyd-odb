@@ -7,6 +7,8 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 class ConnectionService : Service() {
     private val controller get() = (application as ObdApplication).controller
@@ -18,6 +20,9 @@ class ConnectionService : Service() {
         wakeLock = checkNotNull(getSystemService(PowerManager::class.java)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LYD OBD:recording").apply { setReferenceCounted(false) }
         checkNotNull(getSystemService(NotificationManager::class.java)).createNotificationChannel(
             NotificationChannel("obd_connection", "Vehicle connection", NotificationManager.IMPORTANCE_LOW)
+        )
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+            NotificationChannel("vehicle_warnings", "Vehicle data warnings", NotificationManager.IMPORTANCE_DEFAULT)
         )
     }
 
@@ -44,6 +49,23 @@ class ConnectionService : Service() {
                 runCatching { getSystemService(NotificationManager::class.java)?.notify(1, notification(it)) }
             }
         }
+        scope.launch {
+            controller.warningStore.state.map { it.active }.distinctUntilChanged().collectLatest { active ->
+                val manager = getSystemService(NotificationManager::class.java)
+                runCatching {
+                    if (active.isEmpty()) manager?.cancel(2)
+                    else {
+                        val open = PendingIntent.getActivity(this@ConnectionService, 0,
+                            Intent(this@ConnectionService, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                        manager?.notify(2, NotificationCompat.Builder(this@ConnectionService, "vehicle_warnings")
+                            .setSmallIcon(R.drawable.ic_obd)
+                            .setContentTitle(if (active.size == 1) active.first().rule.title else "${active.size} vehicle data warnings")
+                            .setContentText("Check LYD OBD when safely parked.")
+                            .setContentIntent(open).setAutoCancel(true).build())
+                    }
+                }
+            }
+        }
         return START_NOT_STICKY
     }
 
@@ -60,6 +82,7 @@ class ConnectionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
         scope.cancel()
+        getSystemService(NotificationManager::class.java)?.cancel(2)
         wakeLock?.let { if (it.isHeld) it.release() }
         // Preserve a connection failure message rather than replacing it with the idle message.
         if (controller.state.value.phase != Phase.DISCONNECTED) controller.disconnect()

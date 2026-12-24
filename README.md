@@ -80,9 +80,32 @@ Mode 04 may also erase freeze-frame/test results and reset emissions readiness; 
 
 Standard ELM327 Bluetooth Classic is the initial transport. BLE-only and Wi-Fi adapters are not supported yet. Manufacturer-specific diagnostics often require different protocols or more capable adapters. Do not assume a cheap OBD reader can perform all functions of a professional scan tool.
 
+## Dashboard profiles and screens
+
+Open **Dashboard → Profiles** to create an empty named profile, duplicate the active profile, select a saved profile, rename it or delete it. Each profile has its own independently saved layout. Open **Screens → Add screen** to add a named page; swipe horizontally, use the arrows or choose a page from the Screens menu. Add and edit displays per screen. The previous single dashboard is automatically migrated into the Default profile's Main screen. All edits and the active profile are saved locally; logging preferences and recordings are independent. Only the active profile's display signals (across its pages) are added to normal polling.
+
+The Add/Edit display picker lists only verified live data sources. When disconnected it uses the last saved adapter capability report; if no source has been verified, connect and run the capability test. Existing displays are retained across capability changes; an unavailable display will show no reading rather than being silently deleted.
+
+## Advisory warnings
+
+The Warnings tab continuously screens known supported standard live data during an active connection, separately from the selected CSV columns, using periodic sweeps (target about five seconds, adapter speed permitting). Warnings record observed evidence, time and the active drive log if any. Android notifications are available when permitted. Dismiss hides the current occurrence (it is eligible again after sustained recovery); **Ignore type** suppresses the rule until restored from the Ignored menu. History and ignores are stored locally, and monitoring can be disabled in Settings.
+
+Initial illustrative screening rules (not Hyundai-specific service limits):
+
+| Pattern | Trigger condition | Minimum duration |
+| --- | --- | --- |
+| Coolant temperature high | ≥115 °C, engine running | 10 s |
+| Oil temperature high | ≥140 °C, engine running | 30 s |
+| Control-module voltage low | ≤11.8 V, engine running | 60 s |
+| Control-module voltage high | ≥15.5 V, engine running | 30 s |
+| Positive bank 1 fuel correction | STFT + LTFT ≥25 percentage points; warm, closed-loop, moderate operating conditions | 45 s |
+| Negative bank 1 fuel correction | STFT + LTFT ≤−25 percentage points; same preconditions | 45 s |
+
+At least three valid samples are required; missing/estimated readings and long gaps reset the evidence window. Recovery requires a sustained return toward normal with hysteresis. Disconnecting ends monitoring, not proof of recovery. The checks are advisory, not confirmed DTCs, predictions or substitutes for the vehicle's warning systems and service procedures. Real vehicle testing is required to validate and refine them. Extra polling and diagnostic operations can reduce dashboard/log sample rate; missing sensors prevent dependent rules from running. No additional control or programming commands are used.
+
 ## Testing status
 
-The project includes JVM tests covering PID decoding, capability bitmaps, missing data, fuel calculations, polling dependencies, CAN and legacy DTC decoding, malformed data, ECU identities, complete and incomplete scans, clear acknowledgements, engine-off gating, and pre-clear storage failures, capability bitmap discovery, missing pages, verified sample overrides, calculated-source availability, VIN parsing, and read-only probe sequencing. Device/vehicle testing with the actual adapter is still required.
+The project includes JVM tests covering PID decoding, capability bitmaps, missing data, fuel calculations, polling dependencies, CAN and legacy DTC decoding, malformed data, ECU identities, complete and incomplete scans, clear acknowledgements, engine-off gating, and pre-clear storage failures, capability bitmap discovery, missing pages, verified sample overrides, calculated-source availability, VIN parsing, read-only probe sequencing, warning timing, context and suppression, and dashboard profile migration, copying, deletion and source filtering. Device/vehicle testing with the actual adapter is still required.
 
 ## Obtainium and release signing
 

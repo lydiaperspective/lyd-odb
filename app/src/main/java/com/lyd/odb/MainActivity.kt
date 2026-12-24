@@ -156,7 +156,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Tab(val label: String, val symbol: String) {
-    DASHBOARD("Dashboard", "◴"), FAULTS("Faults", "⚠"), LOGS("Logs", "▤"), SETTINGS("Settings", "⚙")
+    DASHBOARD("Dashboard", "◴"), FAULTS("Faults", "⚠"), WARNINGS("Warnings", "!"), LOGS("Logs", "▤"), SETTINGS("Settings", "⚙")
 }
 @Composable
 private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnect: () -> Unit, onShare: (String) -> Unit, onShareCapabilities: (CapabilityReport) -> Unit, onMessage: (String) -> Unit) {
@@ -165,6 +165,13 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
     val logs by controller.logs.collectAsState()
     val scans by controller.diagnostics.scans.collectAsState()
     val reports by controller.capabilityStore.reports.collectAsState()
+    val warnings by controller.warningStore.state.collectAsState()
+    val lastReport = reports.firstOrNull { it.address == (state.adapterAddress ?: settings.adapterAddress) }
+    val dashboardSignals = CapabilityLogic.verifiedDashboardSignals(when (state.phase) {
+        Phase.CONNECTED -> state.capabilities
+        Phase.DISCONNECTED -> lastReport?.signals.orEmpty()
+        Phase.CONNECTING -> emptyMap()
+    })
     var tab by rememberSaveable { mutableStateOf(Tab.DASHBOARD) }
     Scaffold(
         containerColor = appColors.background,
@@ -172,7 +179,11 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
             NavigationBar(containerColor = appColors.surface) {
                 Tab.entries.forEach { item ->
                     NavigationBarItem(selected = tab == item, onClick = { tab = item },
-                        icon = { Text(item.symbol, fontSize = 23.sp) }, label = { Text(item.label) })
+                        icon = {
+                            if (item == Tab.WARNINGS && warnings.active.isNotEmpty())
+                                BadgedBox(badge = { Badge { Text(warnings.active.size.toString()) } }) { Text(item.symbol, fontSize = 23.sp) }
+                            else Text(item.symbol, fontSize = 23.sp)
+                        }, label = { Text(item.label, fontSize = 11.sp, maxLines = 1) })
                 }
             }
         }
@@ -190,7 +201,9 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
             Spacer(Modifier.height(14.dp))
             Box(Modifier.weight(1f)) {
                 when (tab) {
-                    Tab.DASHBOARD -> Dashboard(settings, state, controller.store, { controller.startLog()?.let(onMessage) }, controller::stopLog)
+                    Tab.DASHBOARD -> Dashboard(settings, state, dashboardSignals, controller.store, { controller.startLog()?.let(onMessage) }, controller::stopLog)
+                    Tab.WARNINGS -> WarningsScreen(state, settings.monitorWarnings, warnings,
+                        controller::dismissWarning, controller::ignoreWarning, controller::unignoreWarning)
                     Tab.LOGS -> LogsScreen(state, logs, { controller.startLog()?.let(onMessage) }, controller::stopLog, onShare, {
                         if (controller.deleteLog(it)) onMessage("Log deleted") else onMessage("Unable to delete log")
                     })
@@ -201,7 +214,7 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
                         exportAll = { runCatching { controller.diagnostics.exportAll() }.onSuccess(onShare).onFailure { onMessage("Export failed: ${it.message}") } },
                         delete = { id -> if (!controller.diagnostics.delete(id)) onMessage("Unable to delete scan") })
                     Tab.SETTINGS -> SettingsScreen(settings, state, controller.store, onConnect,
-                        reports.firstOrNull { it.address == (state.adapterAddress ?: settings.adapterAddress) },
+                        lastReport,
                         { controller.requestCapabilityTest()?.let(onMessage) }, onShareCapabilities)
                 }
             }
@@ -230,55 +243,7 @@ private fun ConnectionStrip(state: ConnectionState) {
 }
 
 @Composable
-private fun Dashboard(s: ObdSettings, state: ConnectionState, store: SettingsStore, startLog: () -> Unit, stopLog: () -> Unit) {
-    var editing by rememberSaveable { mutableStateOf(false) }
-    var dialog by remember { mutableStateOf<Gauge?>(null) }
-    var add by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Dashboard", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            TextButton(onClick = { editing = !editing }) { Text(if (editing) "Done" else "Edit layout") }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (state.logging) Button(onClick = stopLog, colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black)) { Text("Stop recording") }
-            else Button(onClick = startLog, enabled = state.phase == Phase.CONNECTED && !state.diagnosticBusy) { Text("Start recording") }
-            OutlinedButton(onClick = { add = true }) { Text("+ Add display") }
-        }
-        Spacer(Modifier.height(10.dp))
-        if (state.logging) Text("${state.samples} samples recorded", color = Amber, style = MaterialTheme.typography.bodySmall)
-        LazyVerticalGrid(columns = GridCells.Adaptive(155.dp), modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(top = 5.dp, bottom = 16.dp)) {
-            if (s.gauges.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                Text("No displays yet. Add a number or dial to start building your dashboard.", color = Muted, modifier = Modifier.padding(16.dp))
-            }
-            items(s.gauges, key = { it.id }) { gauge ->
-                val index = s.gauges.indexOf(gauge)
-                val reading = state.readings[gauge.signal]
-                GaugeCard(gauge, reading, state, editing, onEdit = { dialog = gauge }, onRemove = {
-                    store.update { it.copy(gauges = it.gauges.filterNot { g -> g.id == gauge.id }) }
-                }, onMove = { delta ->
-                    store.update {
-                        val list = it.gauges.toMutableList()
-                        val start = list.indexOfFirst { g -> g.id == gauge.id }
-                        val end = start + delta
-                        if (start in list.indices && end in list.indices) list.add(end, list.removeAt(start))
-                        it.copy(gauges = list)
-                    }
-                }, canUp = index > 0, canDown = index < s.gauges.lastIndex)
-            }
-        }
-    }
-    if (add || dialog != null) GaugeDialog(dialog, state, onDismiss = { add = false; dialog = null }, onSave = { gauge ->
-        store.update { current ->
-            current.copy(gauges = if (dialog == null) current.gauges + gauge else current.gauges.map { if (it.id == gauge.id) gauge else it })
-        }
-        add = false; dialog = null
-    })
-}
-
-@Composable
-private fun GaugeCard(gauge: Gauge, reading: Reading?, state: ConnectionState, editing: Boolean, onEdit: () -> Unit,
+internal fun GaugeCard(gauge: Gauge, reading: Reading?, state: ConnectionState, editing: Boolean, onEdit: () -> Unit,
                       onRemove: () -> Unit, onMove: (Int) -> Unit, canUp: Boolean, canDown: Boolean) {
     val signal = gauge.signal
     val status = when {
@@ -337,37 +302,6 @@ private fun Dial(signal: Signal, value: Double?) {
             drawCircle(Mint, 5.dp.toPx(), Offset(center.x + radius * cos(radians).toFloat(), center.y + radius * sin(radians).toFloat()))
         }
     }
-}
-
-@Composable
-private fun GaugeDialog(existing: Gauge?, state: ConnectionState, onDismiss: () -> Unit, onSave: (Gauge) -> Unit) {
-    var signal by remember(existing) { mutableStateOf(existing?.signal ?: Signal.RPM) }
-    var type by remember(existing) { mutableStateOf(existing?.type ?: DisplayType.NUMBER) }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(if (existing == null) "Add display" else "Edit display") }, text = {
-        Column(Modifier.heightIn(max = 410.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DisplayType.entries.forEach { item ->
-                    FilterChip(selected = type == item, onClick = { type = item }, label = { Text(if (item == DisplayType.DIAL) "Dial" else "Number") })
-                }
-            }
-            Text("Data source", fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                Signal.entries.forEach { item ->
-                    val status = state.capabilities[item]
-                    val available = state.phase != Phase.CONNECTED || status != CapabilityStatus.UNAVAILABLE
-                    Row(Modifier.fillMaxWidth().clickable(enabled = available) { signal = item }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = signal == item, onClick = { signal = item }, enabled = available)
-                        Column(Modifier.weight(1f)) {
-                            Text(item.title, color = if (available) MaterialTheme.colorScheme.onSurface else Muted)
-                            Text(item.unit + if (state.phase == Phase.CONNECTED) " • ${status?.label ?: "Not verified"}" else "",
-                                color = Muted, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
-        }
-    }, confirmButton = { Button(onClick = { onSave(existing?.copy(signal = signal, type = type) ?: Gauge(signal = signal, type = type)) }, enabled = state.phase != Phase.CONNECTED || state.capabilities[signal] != CapabilityStatus.UNAVAILABLE) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 
 @Composable
@@ -437,6 +371,17 @@ private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: Settin
                         if (unavailable && signal in s.logged) Text("Automatically excluded", color = Muted, style = MaterialTheme.typography.labelSmall)
                     }
                     Checkbox(checked = checked, onCheckedChange = toggle, enabled = enabled)
+                }
+            }
+        }
+        item {
+            Section("Warning monitoring") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Monitor available live data")
+                        Text("Periodic read-only checks cover cooling, oil temperature, charging and fuel-trim patterns. Extra polling can slow live samples; CSV columns stay unchanged.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = s.monitorWarnings, onCheckedChange = { value -> store.update { it.copy(monitorWarnings = value) } })
                 }
             }
         }

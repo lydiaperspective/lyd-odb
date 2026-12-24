@@ -21,6 +21,8 @@ data class ConnectionState(
     val capabilityReport: CapabilityReport? = null,
     val capabilityMessage: String? = null,
     val capabilityTesting: Boolean = false,
+    val warningLastSample: Instant? = null,
+    val warningRulesEvaluated: Int = 0,
     val readings: Map<Signal, Reading> = emptyMap(),
     val lastUpdate: Instant? = null,
     val sweepMs: Long? = null,
@@ -47,6 +49,7 @@ class ObdController(private val context: Context) {
     val store = SettingsStore(context)
     val diagnostics = DiagnosticStore(context)
     val capabilityStore = CapabilityStore(context)
+    val warningStore = WarningStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(ConnectionState())
     val state = _state.asStateFlow()
@@ -59,6 +62,7 @@ class ObdController(private val context: Context) {
     private var logSignals = emptyList<Signal>()
     private enum class DiagnosticAction { READ, CLEAR, CAPABILITIES }
     private var queuedDiagnostic: DiagnosticAction? = null
+    private var warningEvaluator: WarningEvaluator? = null
     init { refreshLogs() }
 
     @SuppressLint("MissingPermission")
@@ -92,6 +96,10 @@ class ObdController(private val context: Context) {
                     capabilities = CapabilityLogic.current(inventory, saved), capabilityReport = saved)
                 store.update { it.copy(adapterAddress = address) }
                 val runner = DiagnosticRunner({ command -> link.command(command) }, diagnostics::save)
+                val evaluator = WarningEvaluator()
+                warningEvaluator = evaluator
+                var lastWarningAt = 0L
+                var monitoringPreviously = false
                 var connectionScanPending = true
                 var lastScannedDrive: String? = null
                 var lastRecordingScan = 0L
@@ -145,24 +153,54 @@ class ObdController(private val context: Context) {
                     }
                     val settings = store.settings.value
                     val started = android.os.SystemClock.elapsedRealtime()
+                    if (!settings.monitorWarnings && monitoringPreviously) {
+                        evaluator.reset()
+                        warningStore.endMonitoring()
+                        _state.update { it.copy(warningLastSample = null, warningRulesEvaluated = 0) }
+                        lastWarningAt = 0L
+                    }
+                    monitoringPreviously = settings.monitorWarnings
+                    val warningSweep = settings.monitorWarnings && (lastWarningAt == 0L || started - lastWarningAt >= 5000L)
                     val recordingAtStart = writer
-                    val wanted = CapabilityLogic.enabledSelection(
+                    val normalWanted = CapabilityLogic.enabledSelection(
                         settings.gauges.map { it.signal }.toSet() + (if (recordingAtStart != null) logSignals else emptyList()),
                         state.value.capabilities)
+                    // Warning sweeps periodically read all known supported live data, independently
+                    // of the dashboard and CSV column selection.
+                    val monitoringSignals = if (warningSweep) state.value.capabilities.filterValues {
+                        it == CapabilityStatus.VERIFIED || it == CapabilityStatus.ADVERTISED
+                    }.keys else emptySet()
+                    val wanted = normalWanted + monitoringSignals
                     val values = mutableMapOf<Signal, Reading>()
                     for (signal in ObdProtocol.requests(wanted, CapabilityLogic.pollablePids(state.value.capabilities))) {
                         val raw = link.command(ObdProtocol.request(checkNotNull(signal.pid)))
                         ObdProtocol.decode(raw, signal)?.let { values[signal] = it }
                     }
                     values.putAll(ObdProtocol.derive(values))
+                    // Fuel trim patterns require a genuine closed-loop sample. Never infer it from temperature.
+                    val closedLoop = if (warningSweep && 0x03 in state.value.supported &&
+                        Signal.SHORT_TRIM in values && Signal.LONG_TRIM in values) {
+                        val modes = ObdProtocol.responses(link.command("0103"), 0x03, 2).map { it[0] }.filter { it != 0 }
+                        if (modes.isEmpty()) null else modes.all { it == 0x02 }
+                    } else null
                     val time = Instant.now()
                     val elapsed = android.os.SystemClock.elapsedRealtime() - started
                     _state.update { current ->
                         val verified = values.keys.filter { it.pid != null }.associateWith { CapabilityStatus.VERIFIED }
-                        current.copy(readings = values.filterKeys { s -> s in wanted }, lastUpdate = time, sweepMs = elapsed,
+                        current.copy(readings = values.filterKeys { s -> s in normalWanted }, lastUpdate = time, sweepMs = elapsed,
                             capabilities = CapabilityLogic.derive(current.capabilities + verified))
                     }
                     if (recordingAtStart != null && recordingAtStart === writer) appendLog(time, values)
+                    if (warningSweep && store.settings.value.monitorWarnings) {
+                        val completed = android.os.SystemClock.elapsedRealtime()
+                        // Overly slow sweeps are not treated as contemporaneous evidence.
+                        val evaluation = evaluator.evaluate(WarningSample(time, completed,
+                            if (elapsed <= 15_000L) values else emptyMap(), if (elapsed <= 15_000L) closedLoop else null,
+                            state.value.activeLog), warningStore.state.value.ignored)
+                        warningStore.apply(evaluation.events)
+                        _state.update { it.copy(warningLastSample = time, warningRulesEvaluated = evaluation.evaluated) }
+                        lastWarningAt = started
+                    }
                     delay((settings.intervalMs - elapsed).coerceAtLeast(25))
                 }
             } catch (e: CancellationException) {
@@ -170,6 +208,7 @@ class ObdController(private val context: Context) {
             } catch (e: Exception) {
                 if (transport === link) {
                     stopLog()
+                    warningStore.endMonitoring()
                     _state.value = ConnectionState(message = e.message ?: "Connection failed",
                         diagnosticMessage = if (state.value.diagnosticBusy && !state.value.capabilityTesting) "Diagnostic operation interrupted; check saved scan history." else state.value.diagnosticMessage,
                         capabilityMessage = if (state.value.capabilityTesting) "Capability test interrupted; previous saved results retained." else state.value.capabilityMessage)
@@ -179,6 +218,8 @@ class ObdController(private val context: Context) {
                 if (transport === link) {
                     transport = null
                     session = null
+                    warningEvaluator = null
+                    warningStore.endMonitoring()
                     onEnded()
                 }
             }
@@ -189,11 +230,23 @@ class ObdController(private val context: Context) {
         val old = transport
         transport = null
         queuedDiagnostic = null
+        warningEvaluator = null
+        warningStore.endMonitoring()
         session?.cancel()
         session = null
         old?.close()
         stopLog()
         _state.value = ConnectionState()
+    }
+
+    fun dismissWarning(id: String) = warningStore.dismiss(id)
+    fun ignoreWarning(rule: WarningRule) {
+        warningStore.ignore(rule)
+        warningEvaluator?.resetRule(rule)
+    }
+    fun unignoreWarning(rule: WarningRule) {
+        warningStore.unignore(rule)
+        warningEvaluator?.resetRule(rule)
     }
 
     fun requestFaultScan(): String? = queueDiagnostic(DiagnosticAction.READ)
