@@ -105,7 +105,7 @@ At least three valid samples are required; missing/estimated readings and long g
 
 ## Vehicle profiles
 
-Settings → **Vehicle profiles** supports creating, editing and switching named vehicles. The existing Tucson and all original data remain the default vehicle. Each additional vehicle has separate dashboard profiles, logging preferences, last adapter and capability reports, drive CSVs, diagnostic scans, warning history/ignored types and maintenance records. Disconnect before switching or adding a vehicle. Vehicle profiles are intentionally not deletable in this first version to prevent accidental loss of their service history. The app does not automatically infer which physical vehicle is attached; select the correct profile before connecting.
+Tap the active vehicle name in the main header to open **Vehicle profiles** from any tab, including the dashboard. Switch vehicles, add a new profile or edit the active profile directly. The same controls remain available in Settings → **Vehicle profiles**. The existing Tucson and all original data remain the default vehicle. Each additional vehicle has separate dashboard profiles, logging preferences, last adapter and capability reports, drive CSVs, diagnostic scans, warning history/ignored types and maintenance records. Disconnect before switching or adding a vehicle. Vehicle profiles are intentionally not deletable in this first version to prevent accidental loss of their service history. The app does not automatically infer which physical vehicle is attached; select the correct profile before connecting.
 
 ## Maintenance tracker
 

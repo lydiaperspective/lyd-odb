@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -239,6 +240,7 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
         Phase.CONNECTING -> emptyMap()
     })
     var tab by rememberSaveable { mutableStateOf(Tab.DASHBOARD) }
+    var showVehicles by rememberSaveable { mutableStateOf(false) }
     var jumpToAutomation by remember { mutableStateOf(false) }
     var maintenanceDraft by remember { mutableStateOf<MaintenanceRecord?>(null) }
     Scaffold(
@@ -260,7 +262,20 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
             Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("LYD OBD", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
-                    Text(registry.active.name, style = MaterialTheme.typography.bodySmall, color = Muted)
+                    Surface(
+                        onClick = { showVehicles = true },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.padding(top = 3.dp, end = 8.dp)
+                    ) {
+                        Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(registry.active.name, style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            Text("▾", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
                 }
                 if (state.phase == Phase.DISCONNECTED) Button(onClick = onConnect) { Text("Connect") }
                 else OutlinedButton(onClick = onDisconnect) { Text(if (state.phase == Phase.CONNECTING) "Cancel" else "Disconnect") }
@@ -304,6 +319,7 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
             }
         }
     }
+    if (showVehicles) VehicleProfilePicker(controller, state.phase, onMessage) { showVehicles = false }
 }
 
 @Composable
