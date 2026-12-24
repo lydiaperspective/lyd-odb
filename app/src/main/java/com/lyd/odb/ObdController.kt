@@ -117,7 +117,9 @@ class ObdController(private val context: Context) {
     private var transport: ElmTransport? = null
     private var writer: BufferedWriter? = null
     private var logSignals = emptyList<Signal>()
-    private enum class DiagnosticAction { READ, CLEAR, CAPABILITIES }
+    private enum class DiagnosticAction { READ, CLEAR, CAPABILITIES, DETAILED_CAPABILITIES;
+        val isCapabilityTest get() = this == CAPABILITIES || this == DETAILED_CAPABILITIES
+    }
     private var queuedDiagnostic: DiagnosticAction? = null
     private var warningEvaluator: WarningEvaluator? = null
     init { refreshLogs() }
@@ -179,25 +181,40 @@ class ObdController(private val context: Context) {
                     }
                     connectionScanPending = false
                     if (action != null || autoReason != null) {
-                        val testing = action == DiagnosticAction.CAPABILITIES
+                        val testing = action?.isCapabilityTest == true
                         _state.update { it.copy(diagnosticBusy = true, capabilityTesting = testing,
                             diagnosticMessage = if (testing) it.diagnosticMessage else if (action == DiagnosticAction.CLEAR) "Checking preconditions and saving codes…" else "Reading fault codes…",
                             message = when (action) {
                                 DiagnosticAction.CLEAR -> "Clearing codes…"
-                                DiagnosticAction.CAPABILITIES -> "Testing adapter capabilities…"
+                                DiagnosticAction.CAPABILITIES, DiagnosticAction.DETAILED_CAPABILITIES -> "Testing adapter capabilities…"
                                 else -> "Scanning fault codes…"
                             }, readings = emptyMap(), lastUpdate = null) }
                         if (testing) {
-                            val probe = CapabilityProbe({ cmd -> link.command(cmd) }) { progress ->
+                            val targetStore = capabilityStore
+                            val detailed = action == DiagnosticAction.DETAILED_CAPABILITIES
+                            val capture = CapabilityCapture(detailed)
+                            val probe = CapabilityProbe({ cmd -> capture.query(cmd) { link.command(it) } }) { progress ->
                                 _state.update { it.copy(capabilityMessage = progress) }
                             }
-                            val (fresh, report) = probe.run(address)
-                            val savedResult = runCatching { capabilityStore.save(report) }
+                            var result: Pair<PidInventory, CapabilityReport>? = null
+                            var interruption: String? = null
+                            var dumpSaved = false
+                            try {
+                                result = probe.run(address, detailed)
+                            } catch (e: Exception) {
+                                interruption = e.javaClass.simpleName
+                                throw e
+                            } finally {
+                                dumpSaved = runCatching { targetStore.saveDump(capture.finish(result, interruption)) }.isSuccess
+                                if (!dumpSaved && transport === link) _state.update { it.copy(capabilityMessage = "Could not save diagnostic dump.") }
+                            }
+                            val (fresh, report) = checkNotNull(result)
+                            val savedResult = runCatching { targetStore.save(report) }
                             val count = report.signals.values.count { it == CapabilityStatus.VERIFIED }
                             val unavailable = report.signals.values.count { it == CapabilityStatus.UNAVAILABLE }
                             _state.update { it.copy(supported = fresh.advertised, capabilities = report.signals, capabilityReport = report,
                                 capabilityTesting = false, diagnosticBusy = false, message = "Connected to vehicle",
-                                capabilityMessage = if (savedResult.isSuccess) "Saved • $count verified, $unavailable unavailable" else "Test finished, but saving failed: ${savedResult.exceptionOrNull()?.message}") }
+                                capabilityMessage = if (savedResult.isSuccess && dumpSaved) "Saved report and diagnostic dump • $count verified, $unavailable unavailable" else "Test finished, but ${if (!dumpSaved) "dump" else "report"} could not be saved.") }
                         } else {
                             val message = if (action == DiagnosticAction.CLEAR) {
                                 runner.clear()
@@ -273,7 +290,7 @@ class ObdController(private val context: Context) {
                     warningStore.endMonitoring()
                     _state.value = ConnectionState(message = e.message ?: "Connection failed",
                         diagnosticMessage = if (state.value.diagnosticBusy && !state.value.capabilityTesting) "Diagnostic operation interrupted; check saved scan history." else state.value.diagnosticMessage,
-                        capabilityMessage = if (state.value.capabilityTesting) "Capability test interrupted; previous saved results retained." else state.value.capabilityMessage)
+                        capabilityMessage = if (state.value.capabilityTesting) "Capability test interrupted; previous capability results retained. Check the latest diagnostic dump for partial replies." else state.value.capabilityMessage)
                 }
             } finally {
                 link.close()
@@ -313,17 +330,17 @@ class ObdController(private val context: Context) {
 
     fun requestFaultScan(): String? = queueDiagnostic(DiagnosticAction.READ)
     fun requestClearCodes(): String? = queueDiagnostic(DiagnosticAction.CLEAR)
-    fun requestCapabilityTest(): String? = queueDiagnostic(DiagnosticAction.CAPABILITIES)
+    fun requestCapabilityTest(detailed: Boolean = false): String? = queueDiagnostic(if (detailed) DiagnosticAction.DETAILED_CAPABILITIES else DiagnosticAction.CAPABILITIES)
 
     private fun queueDiagnostic(action: DiagnosticAction): String? {
         val s = state.value
         if (s.phase != Phase.CONNECTED) return "Connect to the vehicle first."
         if (s.diagnosticBusy) return "A diagnostic operation is already running."
         if (action == DiagnosticAction.CLEAR && s.logging) return "Stop recording before clearing fault codes."
-        if (action == DiagnosticAction.CAPABILITIES && s.logging) return "Stop recording before testing capabilities."
+        if (action.isCapabilityTest && s.logging) return "Stop recording before testing capabilities."
         queuedDiagnostic = action
         _state.update {
-            if (action == DiagnosticAction.CAPABILITIES) it.copy(diagnosticBusy = true, capabilityTesting = true, capabilityMessage = "Capability test queued…")
+            if (action.isCapabilityTest) it.copy(diagnosticBusy = true, capabilityTesting = true, capabilityMessage = "Capability test queued…")
             else it.copy(diagnosticBusy = true, diagnosticMessage = "Diagnostic request queued…")
         }
         return null

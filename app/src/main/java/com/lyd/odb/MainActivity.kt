@@ -2,6 +2,7 @@ package com.lyd.odb
 
 import android.Manifest
 import android.content.Intent
+import android.content.ClipData
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -44,6 +45,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.app.NotificationManagerCompat
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -77,6 +79,20 @@ class MainActivity : ComponentActivity() {
     private val exportBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         uri?.let { controller.runBackup(it, false) }
     }
+    private var pendingDumpName: String? = null
+    private val saveDump = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val name = pendingDumpName
+        pendingDumpName = null
+        if (uri != null && name != null) {
+            runCatching {
+                val file = File(File(cacheDir, "diagnostic_exports"), name)
+                require(name == file.name && file.isFile) { "Diagnostic dump no longer available" }
+                val output = contentResolver.openOutputStream(uri, "wt") ?: error("Could not open destination")
+                output.use { out -> file.inputStream().use { it.copyTo(out) } }
+                toast("Diagnostic dump saved")
+            }.onFailure { toast("Could not save diagnostic dump: ${it.message}") }
+        }
+    }
     private val importBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         restoreUri = uri
     }
@@ -103,6 +119,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingDumpName = savedInstanceState?.getString("pending_dump_name")
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = appColors) {
@@ -119,7 +136,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 key(registry.activeId, version) {
-                    ObdApp(controller, ::openPicker, ::disconnect, ::share, ::shareCapabilities, ::toast, ::chooseBackupDestination, ::chooseBackupSource,
+                    ObdApp(controller, ::openPicker, ::disconnect, ::share, ::shareCapabilities, ::saveDiagnosticDump, ::shareDiagnosticDump, ::toast, ::chooseBackupDestination, ::chooseBackupSource,
                         missing, ::askBluetooth, ::askNotifications, ::openAppSettings, { permissionRevision++ })
                 }
                 if (busy) AlertDialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
@@ -145,6 +162,11 @@ class MainActivity : ComponentActivity() {
                     onDismiss = { pickerOpen = false })
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pending_dump_name", pendingDumpName)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
@@ -210,6 +232,31 @@ class MainActivity : ComponentActivity() {
         }.onFailure { toast("Unable to share report: ${it.message}") }
     }
 
+    private fun diagnosticDumpFile(dump: CapabilityDump): File {
+        val dir = File(cacheDir, "diagnostic_exports")
+        check(dir.isDirectory || dir.mkdirs()) { "Could not create export directory" }
+        val version = packageManager.getPackageInfo(packageName, 0).versionName ?: "Unknown"
+        return File(dir, dump.filename()).apply { writeText(dump.render(version, Build.VERSION.SDK_INT)) }
+    }
+
+    private fun saveDiagnosticDump(dump: CapabilityDump) {
+        runCatching {
+            pendingDumpName = diagnosticDumpFile(dump).name
+            saveDump.launch(checkNotNull(pendingDumpName))
+        }.onFailure { pendingDumpName = null; toast("Could not export diagnostic dump: ${it.message}") }
+    }
+
+    private fun shareDiagnosticDump(dump: CapabilityDump) {
+        runCatching {
+            val file = diagnosticDumpFile(dump)
+            val uri = FileProvider.getUriForFile(this, "${packageName}.files", file)
+            val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .apply { clipData = ClipData.newUri(contentResolver, file.name, uri) }
+            startActivity(Intent.createChooser(intent, "Share diagnostic dump"))
+        }.onFailure { toast("Could not share diagnostic dump: ${it.message}") }
+    }
+
     private fun share(name: String) {
         val file = controller.logFile(name) ?: run { toast("Log no longer exists"); return }
         runCatching {
@@ -225,13 +272,14 @@ private enum class Tab(val label: String, val symbol: String) {
     DASHBOARD("Dashboard", "◴"), FAULTS("Faults", "⚠"), WARNINGS("Warnings", "!"), LOGS("Logs", "▤"), MAINTENANCE("Maint.", "🔧"), SETTINGS("Settings", "⚙")
 }
 @Composable
-private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnect: () -> Unit, onShare: (String) -> Unit, onShareCapabilities: (CapabilityReport) -> Unit, onMessage: (String) -> Unit, onExportBackup: () -> Unit, onImportBackup: () -> Unit, permissionNeeds: PermissionNeeds, onBluetoothPermission: () -> Unit, onNotificationPermission: () -> Unit, onAppSettings: () -> Unit, refreshPermissionStatus: () -> Unit) {
+private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnect: () -> Unit, onShare: (String) -> Unit, onShareCapabilities: (CapabilityReport) -> Unit, onSaveDump: (CapabilityDump) -> Unit, onShareDump: (CapabilityDump) -> Unit, onMessage: (String) -> Unit, onExportBackup: () -> Unit, onImportBackup: () -> Unit, permissionNeeds: PermissionNeeds, onBluetoothPermission: () -> Unit, onNotificationPermission: () -> Unit, onAppSettings: () -> Unit, refreshPermissionStatus: () -> Unit) {
     val registry by controller.vehicles.state.collectAsState()
     val state by controller.state.collectAsState()
     val settings by controller.store.settings.collectAsState()
     val logs by controller.logs.collectAsState()
     val scans by controller.diagnostics.scans.collectAsState()
     val reports by controller.capabilityStore.reports.collectAsState()
+    val dump by controller.capabilityStore.dump.collectAsState()
     val warnings by controller.warningStore.state.collectAsState()
     val lastReport = reports.firstOrNull { it.address == (state.adapterAddress ?: settings.adapterAddress) }
     val dashboardSignals = CapabilityLogic.verifiedDashboardSignals(when (state.phase) {
@@ -314,7 +362,8 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
                         })
                     Tab.SETTINGS -> SettingsScreen(settings, state, controller.store, onConnect,
                         lastReport,
-                        { controller.requestCapabilityTest()?.let(onMessage) }, onShareCapabilities, controller, onMessage, onExportBackup, onImportBackup, refreshPermissionStatus, jumpToAutomation, { jumpToAutomation = false })
+                        { controller.requestCapabilityTest()?.let(onMessage) }, onShareCapabilities, dump,
+                        { controller.requestCapabilityTest(detailed = true)?.let(onMessage) }, onSaveDump, onShareDump, controller, onMessage, onExportBackup, onImportBackup, refreshPermissionStatus, jumpToAutomation, { jumpToAutomation = false })
                 }
             }
         }
@@ -408,6 +457,7 @@ private fun Dial(signal: Signal, value: Double?) {
 @Composable
 private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: SettingsStore, onConnect: () -> Unit,
                            lastReport: CapabilityReport?, testCapabilities: () -> Unit, shareCapabilities: (CapabilityReport) -> Unit,
+                           dump: CapabilityDump?, detailedTest: () -> Unit, saveDump: (CapabilityDump) -> Unit, shareDump: (CapabilityDump) -> Unit,
                            controller: ObdController, onMessage: (String) -> Unit, exportBackup: () -> Unit, importBackup: () -> Unit, refreshPermissionStatus: () -> Unit, jumpToAutomation: Boolean, consumedJump: () -> Unit) {
     val report = state.capabilityReport ?: lastReport
     val statuses = when (state.phase) {
@@ -441,7 +491,7 @@ private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: Settin
         }
         item {
             Section("Adapter capabilities") {
-                CapabilityPanel(state, report, statuses, testCapabilities, shareCapabilities)
+                CapabilityPanel(state, report, statuses, testCapabilities, shareCapabilities, dump, detailedTest, saveDump, shareDump)
             }
         }
         item {

@@ -167,7 +167,7 @@ internal class AppBackup(private val context: Context) {
                         "scan_on_connect", "scan_while_recording", "monitor_warnings" -> "bool"
                         else -> error("Unknown settings key")
                     }
-                    "adapter_capabilities" -> if (key == "reports") "string" else error("Unknown capabilities key")
+                    "adapter_capabilities" -> if (key in setOf("reports", "diagnostic_dump")) "string" else error("Unknown capabilities key")
                     "vehicle_warnings" -> when (key) { "records" -> "string"; "ignored" -> "strings"; else -> error("Unknown warning key") }
                     else -> error("Invalid preference store")
                 }
@@ -210,6 +210,7 @@ internal class AppBackup(private val context: Context) {
             for (key in listOf("gauges", "dashboard_profiles", "reports", "records")) {
                 (items[key] as? String)?.let { JSONArray(it) } // Catch malformed nested JSON before replacement.
             }
+            (items["diagnostic_dump"] as? String)?.let { CapabilityDumpCodec.decode(JSONObject(it)) }
             (items["logged"] as? Set<*>)?.forEach { Signal.valueOf(it as String) }
             (items["ignored"] as? Set<*>)?.forEach { WarningRule.valueOf(it as String) }
             require(name.isNotBlank())

@@ -19,22 +19,22 @@ data class PidInventory(val advertised: Set<Int>, val covered: Set<Int>) {
     }
 
     companion object {
-        suspend fun discover(command: suspend (Int) -> String): PidInventory {
+        suspend fun discover(maxBase: Int = 0x60, command: suspend (Int) -> String): PidInventory {
             val advertised = mutableSetOf<Int>()
             val covered = mutableSetOf<Int>()
-            for (base in listOf(0, 0x20, 0x40, 0x60)) {
+            for (base in 0..maxBase step 0x20) {
                 val raw = command(base)
                 if (ObdProtocol.responses(raw, base, 4).isEmpty()) {
                     // A missing continuation page is not evidence that its PIDs are unsupported.
                     if (base == 0) throw java.io.IOException("No OBD-II ECU response. Check ignition and adapter.")
                     break
                 }
-                covered.addAll((base + 1)..(base + 32))
+                covered.addAll((base + 1)..minOf(0xFF, base + 32))
                 val page = ObdProtocol.supported(raw, base)
-                advertised.addAll(page)
+                advertised.addAll(page.filter { it <= 0xFF })
                 if (base + 32 !in page) {
                     // ECU(s) explicitly report no further PID group.
-                    covered.addAll((base + 33)..0x80)
+                    covered.addAll((base + 33)..minOf(0xFF, maxBase + 32))
                     break
                 }
             }
@@ -132,7 +132,23 @@ class CapabilityProbe(private val command: suspend (String) -> String, private v
         return FaultDecoder.vehicleVin(command("0902"), bus)?.let { VehicleIdentity.fromVin(it) }
     }
 
-    suspend fun run(address: String): Pair<PidInventory, CapabilityReport> {
+    /** Follow only advertised standardized bitmap pages; never sweep unknown service IDs. */
+    private suspend fun readAdvertised(response: Int, service: String, bus: ObdBus, first: String, frame: Boolean = false): List<Int> {
+        if (bus == ObdBus.UNKNOWN) return emptyList()
+        val supported = mutableSetOf<Int>()
+        var raw = first
+        for (base in 0..0xE0 step 0x20) {
+            val request = service + "%02X".format(Locale.US, base) + if (frame) "00" else ""
+            if (base != 0) raw = command(request)
+            val prefix = listOf(response, base) + if (frame) listOf(0) else emptyList()
+            val page = FaultDecoder.supportBitmap(raw, bus, request, prefix, base)
+            supported += page
+            if (base + 32 !in page) break
+        }
+        return supported.filter { it in 1..255 && it % 32 != 0 }.sorted()
+    }
+
+    suspend fun run(address: String, detailed: Boolean = false): Pair<PidInventory, CapabilityReport> {
         progress("Reading adapter identification")
         val adapterId = textReply(command("ATI"))
         val description = textReply(command("AT@1"))
@@ -143,12 +159,20 @@ class CapabilityProbe(private val command: suspend (String) -> String, private v
         val voltage = Regex("^([0-9]+(?:\\.[0-9]+)?)\\s*V$", RegexOption.IGNORE_CASE)
             .matchEntire(command("ATRV").trim())?.groupValues?.get(1)?.toDoubleOrNull()
         progress("Reading ECU supported-PID lists")
-        val inventory = PidInventory.discover { command(ObdProtocol.request(it)) }
+        val inventory = PidInventory.discover(if (detailed) 0xE0 else 0x60) { command(ObdProtocol.request(it)) }
         val successful = mutableSetOf<Signal>()
         for ((index, signal) in CapabilityLogic.direct.withIndex()) {
             progress("Testing ${index + 1}/${CapabilityLogic.direct.size}: ${signal.title}")
             val raw = command(ObdProtocol.request(checkNotNull(signal.pid)))
             if (ObdProtocol.decode(raw, signal) != null) successful.add(signal)
+        }
+        if (detailed) {
+            val known = CapabilityLogic.direct.mapNotNull { it.pid }.toSet()
+            val extra = inventory.advertised.filter { it in 1..255 && it % 32 != 0 && it !in known }.sorted()
+            extra.forEachIndexed { index, pid ->
+                progress("Sampling additional live data ${index + 1}/${extra.size}")
+                command(ObdProtocol.request(pid))
+            }
         }
         progress("Checking diagnostic services")
         val checks = mutableListOf<CapabilityCheck>()
@@ -167,9 +191,23 @@ class CapabilityProbe(private val command: suspend (String) -> String, private v
         // Freeze-frame may not exist; no response is deliberately inconclusive.
         val freeze = command("020000")
         checks += result("Freeze-frame support (02)", FaultDecoder.hasPayload(freeze, bus, "02", listOf(0x42, 0x00, 0x00), 7))
+        if (detailed) {
+            val frozen = readAdvertised(0x42, "02", bus, freeze, frame = true)
+            frozen.forEachIndexed { index, pid ->
+                progress("Reading freeze-frame data ${index + 1}/${frozen.size}")
+                command("02%02X00".format(Locale.US, pid))
+            }
+        }
         if (bus.isCan) {
             val monitors = command("0600")
             checks += result("Onboard test results (06)", FaultDecoder.hasPayload(monitors, bus, "06", listOf(0x46, 0x00), 6))
+            if (detailed) {
+                val supported = readAdvertised(0x46, "06", bus, monitors)
+                supported.forEachIndexed { index, mid ->
+                    progress("Reading onboard monitor results ${index + 1}/${supported.size}")
+                    command("06%02X".format(Locale.US, mid))
+                }
+            }
         } else {
             checks += result("Onboard test results (06)", false, no = "CAN monitor discovery not applicable; legacy testing not implemented")
         }
@@ -184,8 +222,18 @@ class CapabilityProbe(private val command: suspend (String) -> String, private v
         progress("Checking adapter CAN header visibility")
         if (bus.isCan) {
             val headerSetting = command("ATH1")
-            val headerData = if (headerSetting.contains("OK", true)) command("0100") else ""
-            // Always restore normal ELM formatting before telemetry resumes.
+            val headerData = if (headerSetting.contains("OK", true)) {
+                val first = command("0100")
+                if (detailed) {
+                    // Collect ECU addresses for support pages and a few known read-only replies.
+                    for (pid in inventory.advertised.filter { it in 1..255 && (it % 32 == 0 || it in setOf(1, 5, 12, 13)) }.sorted()) {
+                        command(ObdProtocol.request(pid))
+                    }
+                    for (category in FaultCategory.entries) command(category.request)
+                }
+                first
+            } else ""
+            // Always restore normal ELM formatting before telemetry resumes; interrupted transports are closed.
             if (!command("ATH0").contains("OK", true)) throw java.io.IOException("Could not restore adapter headers")
             checks += result("CAN header / ECU addressing", FaultDecoder.hasHeaderedPayload(headerData, bus, "0100", listOf(0x41, 0x00), 6),
                 "CAN header and valid payload received", "Header support not confirmed")

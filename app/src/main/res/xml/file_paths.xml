@@ -1,4 +1,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="diagnostic_exports" path="diagnostic_exports/"/>
     <files-path name="vehicle_logs" path="logs/"/>
     <files-path name="other_vehicles" path="vehicles/"/>
 </paths>

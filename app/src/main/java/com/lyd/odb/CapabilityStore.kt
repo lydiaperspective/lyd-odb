@@ -13,7 +13,19 @@ class CapabilityStore(context: Context, vehicleId: String = DEFAULT_VEHICLE_ID) 
     private val _reports = MutableStateFlow(load())
     val reports = _reports.asStateFlow()
 
-    fun reload() { _reports.value = load() }
+    private val _dump = MutableStateFlow(loadDump())
+    val dump = _dump.asStateFlow()
+
+    fun reload() { _reports.value = load(); _dump.value = loadDump() }
+
+    fun saveDump(dump: CapabilityDump) {
+        check(prefs.edit().putString("diagnostic_dump", CapabilityDumpCodec.encode(dump).toString()).commit()) { "Could not save diagnostic dump" }
+        _dump.value = dump
+    }
+
+    private fun loadDump(): CapabilityDump? = runCatching {
+        prefs.getString("diagnostic_dump", null)?.let { CapabilityDumpCodec.decode(JSONObject(it)) }
+    }.getOrNull()
 
     fun lastFor(address: String?): CapabilityReport? = _reports.value.firstOrNull { it.address == address }
     fun matching(address: String, identity: VehicleIdentity?): CapabilityReport? =
@@ -60,5 +72,35 @@ class CapabilityStore(context: Context, vehicleId: String = DEFAULT_VEHICLE_ID) 
                 val row = checks.getJSONObject(i)
                 CapabilityCheck(row.getString("title"), CapabilityStatus.valueOf(row.getString("status")), row.getString("detail"))
             })
+    }
+}
+
+
+object CapabilityDumpCodec {
+    fun encode(dump: CapabilityDump): JSONObject = JSONObject()
+        .put("started", dump.startedAt.toString()).put("finished", dump.finishedAt.toString())
+        .put("detailed", dump.detailed).put("completed", dump.completed).put("summary", dump.summary)
+        .put("truncated", dump.truncated).put("error", dump.error ?: JSONObject.NULL)
+        .put("entries", JSONArray().apply {
+            dump.entries.forEach { put(JSONObject().put("command", it.command).put("elapsed", it.elapsedMs)
+                .put("response", it.response).put("failed", it.failed)) }
+        })
+
+    fun decode(o: JSONObject): CapabilityDump {
+        val rows = o.getJSONArray("entries")
+        require(rows.length() <= 1024)
+        val entries = (0 until rows.length()).map { i ->
+            val row = rows.getJSONObject(i)
+            val command = row.getString("command")
+            val raw = row.getString("response")
+            require(command.length <= 16 && raw.length <= 8192)
+            CapabilityExchange(command, row.getLong("elapsed"), if (command.equals("0902", true)) "[VIN response omitted for privacy]" else raw, row.getBoolean("failed"))
+        }
+        require(entries.sumOf { it.response.length } <= 384 * 1024)
+        val summary = o.getString("summary")
+        require(summary.length <= 32768)
+        return CapabilityDump(Instant.parse(o.getString("started")), Instant.parse(o.getString("finished")),
+            o.getBoolean("detailed"), o.getBoolean("completed"), entries, summary, o.getBoolean("truncated"),
+            if (o.isNull("error")) null else o.getString("error"))
     }
 }

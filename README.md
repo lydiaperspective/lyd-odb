@@ -42,6 +42,12 @@ The report is stored locally per Bluetooth adapter and vehicle identity, if a va
 
 The test pauses normal live polling and cannot run during a drive recording. If the transport breaks mid-test, a partial probe does not replace the previous saved result.
 
+### Diagnostic dump for development
+
+Choose **Settings → Adapter capabilities → Detailed test & capture diagnostic dump** for a broader read-only discovery. It follows advertised Mode 01 PID pages through E0 and samples additional offered PIDs, follows available frame-0 freeze-frame and CAN onboard test-result bitmaps, and repeats selected queries with CAN headers to identify responding ECU addresses. It does not perform proprietary ECU scans or actuator tests. Slow adapters may take several minutes. Both regular and detailed tests capture the actual command/response transcript (including negative replies, elapsed times, and transport failures).
+
+The latest capture is kept separately per vehicle and included in ZIP backups. Even an interrupted capture is saved, while the previous successful capability report is retained. Tap **Save file** to write a timestamped `.txt` document or **Share file** to send it to another app, then attach the file when requesting support. Every new test replaces the latest capture for that vehicle. Raw VIN responses, VIN hash/suffix, configured profile name and Bluetooth address are deliberately omitted; raw calibration and other ECU/adapter replies may still include identifying information. Review the file before sharing. Large responses are bounded and the dump explicitly marks truncation.
+
 ## Available signals
 
 Engine RPM, vehicle speed, coolant temperature, engine load, throttle position, intake air temperature, manifold pressure, mass air flow, short/long-term fuel trim (bank 1), fuel level, control module voltage, ignition timing advance, oil temperature, ECU fuel rate, combined fuel rate and instant fuel economy. Actual availability depends on ECU support; the vehicle profile is descriptive, not proof of proprietary Hyundai diagnostic coverage.

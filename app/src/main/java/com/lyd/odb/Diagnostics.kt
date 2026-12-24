@@ -115,6 +115,16 @@ object FaultDecoder {
             it.data.size >= minimum && it.data.take(prefix.size) == prefix
         }
 
+    /** Union valid four-byte support bitmaps across all responding ECUs. */
+    fun supportBitmap(raw: String, bus: ObdBus, request: String, prefix: List<Int>, base: Int): Set<Int> =
+        assemble(raw, bus, request).messages.filter {
+            it.data.size >= prefix.size + 4 && it.data.take(prefix.size) == prefix
+        }.flatMap { message ->
+            val mask = message.data.drop(prefix.size)
+            (1..32).filter { offset -> mask[(offset - 1) / 8] and (0x80 shr ((offset - 1) % 8)) != 0 }
+                .map { base + it }
+        }.toSet()
+
     fun hasHeaderedPayload(raw: String, bus: ObdBus, request: String, prefix: List<Int>, minimum: Int): Boolean =
         bus.isCan && assemble(raw, bus, request).messages.any {
             it.ecu != null && it.data.size >= minimum && it.data.take(prefix.size) == prefix
