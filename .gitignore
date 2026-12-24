@@ -5,3 +5,5 @@ local.properties
 *.iml
 *.keystore
 *.jks
+*.base64
+*.p12

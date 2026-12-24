@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val releaseKeyPath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
+val releaseKeyPassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+val releaseAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+val releaseAliasPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
+val hasReleaseSigning = listOf(releaseKeyPath, releaseKeyPassword, releaseAlias, releaseAliasPassword).all { !it.isNullOrBlank() }
+
 android {
     namespace = "com.lyd.odb"
     compileSdk = 35
@@ -10,8 +16,17 @@ android {
         applicationId = "com.lyd.odb"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("lydVersionCode").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("lydVersionName").orElse("0.1.0").get()
+    }
+    if (hasReleaseSigning) {
+        signingConfigs.create("release") {
+            storeFile = file(checkNotNull(releaseKeyPath))
+            storePassword = releaseKeyPassword
+            keyAlias = releaseAlias
+            keyPassword = releaseAliasPassword
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("release")
     }
     buildFeatures { compose = true }
     compileOptions {

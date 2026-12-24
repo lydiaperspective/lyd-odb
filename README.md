@@ -13,7 +13,7 @@ An Android OBD-II live dashboard and data logger, developed for the owner's **20
 
 ## Setup and use
 
-1. Install the debug APK from the GitHub Actions **Android build** workflow artifact `lyd-odb-debug`, or build locally below.
+1. Install the signed APK from [GitHub Releases](https://github.com/lydiaperspective/lyd-odb/releases) using Obtainium once signing is configured. For development only, use the `lyd-odb-debug` artifact from the **Android build** workflow or build locally below.
 2. Plug the adapter into the vehicle's OBD-II port. Pair it in Android's Bluetooth settings.
 3. With the car parked and ignition on, open LYD OBD, tap **Connect**, grant Nearby devices permission, and choose the paired adapter. Notification permission is recommended for connection/recording status.
 4. Use **Edit layout** or **+ Add display** to create your dashboard. In **Settings**, choose the fields to log. Start a recording, then stop it before exporting from **Logs**.
@@ -37,7 +37,7 @@ JDK 17, Android SDK 35, Gradle 8.10.2. Open the repository in Android Studio or 
 gradle testDebugUnitTest assembleDebug
 ```
 
-APK: `app/build/outputs/apk/debug/app-debug.apk`. CI executes the decoder tests and produces the debug APK automatically on main. Release signing and stable release distribution are not configured yet.
+APK: `app/build/outputs/apk/debug/app-debug.apk`. CI executes the decoder tests and produces the debug APK automatically on main. Signed GitHub Releases are automated once the repository signing secrets are configured.
 
 ## Diagnostics roadmap
 
@@ -53,3 +53,34 @@ Standard ELM327 Bluetooth Classic is the initial transport. BLE-only and Wi-Fi a
 ## Testing status
 
 The project includes JVM tests covering PID decoding, capability bitmaps, missing data, fuel calculations, and polling dependencies. Device/vehicle testing with the actual adapter is still required.
+
+## Obtainium and release signing
+
+The **Publish signed Android release** workflow runs on main pushes and manual dispatch. It assigns a monotonically increasing version code (10000 + release workflow run number), version name `0.1.<run number>`, and release tag `v0.1.<run number>`. It runs the release unit tests, builds the signed universal APK, verifies the signature, and publishes it as a normal GitHub Release. Automatic runs skip publication until signing secrets are present.
+
+Create an app-specific release keystore once (keep a secure offline backup of it and its password). For example, on Linux/macOS with JDK 17 installed:
+
+```sh
+keytool -genkeypair -v -keystore lyd-odb-release.jks -storetype PKCS12 \
+  -alias lyd-odb -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 lyd-odb-release.jks > lyd-odb-release.base64
+```
+
+On macOS use `base64 < lyd-odb-release.jks | tr -d '\n' > lyd-odb-release.base64` instead if `-w0` is unsupported. PKCS12 uses the same key and store password in most JDK tools.
+
+Add these **repository secrets** under [Settings → Secrets and variables → Actions](https://github.com/lydiaperspective/lyd-odb/settings/secrets/actions):
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Base64 text of keystore |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
+| `ANDROID_KEY_ALIAS` | `lyd-odb` (or your existing alias) |
+| `ANDROID_KEY_PASSWORD` | Key password (same as store password for the PKCS12 example) |
+
+Never commit the keystore, secret values, or generated base64 file. After adding secrets, run [Publish signed Android release](https://github.com/lydiaperspective/lyd-odb/actions/workflows/release.yml) manually once. In Obtainium, add the repository URL:
+
+```
+https://github.com/lydiaperspective/lyd-odb
+```
+
+Choose the normal GitHub release source and the sole APK named `lyd-odb-<version>.apk` if prompted. Future releases update the same application ID, `com.lyd.odb`. Keep the same signing key for every release. If you previously installed the debug APK, export your logs first and uninstall it before installing the signed release; its signature is different and uninstalling erases local app data.
