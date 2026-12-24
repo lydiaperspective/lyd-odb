@@ -124,6 +124,8 @@ Import replaces all local data with the backup after explicit confirmation; it i
 
 ## Background and automatic recording
 
+A top-of-screen permission banner lists missing Bluetooth or notification access, and missing companion authorization when the active vehicle has auto-start enabled. Items disappear after access is granted or the feature is turned off. Use App settings if Android no longer shows a permission prompt. The document picker needs no broad storage permission.
+
 Recording runs in a connected-device foreground service (a persistent connection notification, with Start/Stop recording and Disconnect controls). A partial wake lock is held while logging, including when the screen is off. The warning channel can alert while the service is active; grant notification permission on Android 13+.
 
 Settings → **Automatic recording** is opt-in and stored per vehicle. Pair your OBD reader and a unique Bluetooth trigger (for example the car's stereo) in Android first. Configure the trigger and the Bluetooth Classic OBD adapter, choose whether to start CSV recording and whether to disconnect on trigger loss. The app matches an actual paired-device ACL connection, selects that vehicle only when idle, and starts logging using that profile's existing selected signals and interval after the OBD handshake. A device that is merely nearby or powered does not trigger recording, and a typical OBD reader may not establish an ACL connection without the app connecting to it; a stereo is usually the better trigger. Disable automatic recording when moving a shared adapter between vehicles without distinct triggers.

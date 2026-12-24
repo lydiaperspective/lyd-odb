@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.app.NotificationManagerCompat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -64,8 +66,11 @@ class MainActivity : ComponentActivity() {
     private var adapters by mutableStateOf<List<Adapter>>(emptyList())
     private var adaptersError by mutableStateOf<String?>(null)
     private var pickerOpen by mutableStateOf(false)
+    private var permissionRevision by mutableIntStateOf(0)
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) loadAdapters() else adaptersError = "Bluetooth connection permission is required. You can enable it in Android app settings."
+        permissionRevision++
+        if (it) { if (pickerOpen) loadAdapters() }
+        else adaptersError = "Bluetooth connection permission is required. You can enable it in Android app settings."
     }
     private var restoreUri by mutableStateOf<Uri?>(null)
     private val exportBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -77,7 +82,23 @@ class MainActivity : ComponentActivity() {
     private fun chooseBackupDestination() = exportBackup.launch("lyd-odb-backup-${java.time.LocalDate.now()}.zip")
     private fun chooseBackupSource() = importBackup.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
 
-    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* Foreground service may run even if denied. */ }
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { permissionRevision++ }
+
+    private fun askBluetooth() {
+        if (Build.VERSION.SDK_INT >= 31 && !hasBluetoothPermission()) permission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+    }
+    private fun askNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else openNotificationSettings()
+    }
+    private fun openAppSettings() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+    }
+    private fun openNotificationSettings() {
+        runCatching { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }
+            .onFailure { openAppSettings() }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,8 +109,17 @@ class MainActivity : ComponentActivity() {
                 val registry by controller.vehicles.state.collectAsState()
                 val busy by controller.backupBusy.collectAsState()
                 val backupMessage by controller.backupMessage.collectAsState()
+                val missing = remember(permissionRevision, registry.active.autoStart) {
+                    PermissionNeeds(
+                        bluetooth = !hasBluetoothPermission(),
+                        notifications = !NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled() ||
+                            (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED),
+                        automatic = registry.active.autoStart.enabled && Build.VERSION.SDK_INT >= 31 && !companionAuthorized(this@MainActivity, registry.active.autoStart.triggerAddress)
+                    )
+                }
                 key(registry.activeId, version) {
-                    ObdApp(controller, ::openPicker, ::disconnect, ::share, ::shareCapabilities, ::toast, ::chooseBackupDestination, ::chooseBackupSource)
+                    ObdApp(controller, ::openPicker, ::disconnect, ::share, ::shareCapabilities, ::toast, ::chooseBackupDestination, ::chooseBackupSource,
+                        missing, ::askBluetooth, ::askNotifications, ::openAppSettings, { permissionRevision++ })
                 }
                 if (busy) AlertDialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
                     title = { Text("Processing backup…") },
@@ -118,6 +148,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        permissionRevision++
         if (pickerOpen && hasBluetoothPermission()) loadAdapters()
         controller.refreshLogs()
     }
@@ -193,7 +224,7 @@ private enum class Tab(val label: String, val symbol: String) {
     DASHBOARD("Dashboard", "◴"), FAULTS("Faults", "⚠"), WARNINGS("Warnings", "!"), LOGS("Logs", "▤"), MAINTENANCE("Maint.", "🔧"), SETTINGS("Settings", "⚙")
 }
 @Composable
-private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnect: () -> Unit, onShare: (String) -> Unit, onShareCapabilities: (CapabilityReport) -> Unit, onMessage: (String) -> Unit, onExportBackup: () -> Unit, onImportBackup: () -> Unit) {
+private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnect: () -> Unit, onShare: (String) -> Unit, onShareCapabilities: (CapabilityReport) -> Unit, onMessage: (String) -> Unit, onExportBackup: () -> Unit, onImportBackup: () -> Unit, permissionNeeds: PermissionNeeds, onBluetoothPermission: () -> Unit, onNotificationPermission: () -> Unit, onAppSettings: () -> Unit, refreshPermissionStatus: () -> Unit) {
     val registry by controller.vehicles.state.collectAsState()
     val state by controller.state.collectAsState()
     val settings by controller.store.settings.collectAsState()
@@ -208,6 +239,7 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
         Phase.CONNECTING -> emptyMap()
     })
     var tab by rememberSaveable { mutableStateOf(Tab.DASHBOARD) }
+    var jumpToAutomation by remember { mutableStateOf(false) }
     var maintenanceDraft by remember { mutableStateOf<MaintenanceRecord?>(null) }
     Scaffold(
         containerColor = appColors.background,
@@ -233,6 +265,8 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
                 if (state.phase == Phase.DISCONNECTED) Button(onClick = onConnect) { Text("Connect") }
                 else OutlinedButton(onClick = onDisconnect) { Text(if (state.phase == Phase.CONNECTING) "Cancel" else "Disconnect") }
             }
+            PermissionBanner(permissionNeeds, onBluetoothPermission, onNotificationPermission, onAppSettings,
+                onAutomatic = { jumpToAutomation = true; tab = Tab.SETTINGS })
             ConnectionStrip(state)
             Spacer(Modifier.height(14.dp))
             Box(Modifier.weight(1f)) {
@@ -265,7 +299,7 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
                         })
                     Tab.SETTINGS -> SettingsScreen(settings, state, controller.store, onConnect,
                         lastReport,
-                        { controller.requestCapabilityTest()?.let(onMessage) }, onShareCapabilities, controller, onMessage, onExportBackup, onImportBackup)
+                        { controller.requestCapabilityTest()?.let(onMessage) }, onShareCapabilities, controller, onMessage, onExportBackup, onImportBackup, refreshPermissionStatus, jumpToAutomation, { jumpToAutomation = false })
                 }
             }
         }
@@ -358,7 +392,7 @@ private fun Dial(signal: Signal, value: Double?) {
 @Composable
 private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: SettingsStore, onConnect: () -> Unit,
                            lastReport: CapabilityReport?, testCapabilities: () -> Unit, shareCapabilities: (CapabilityReport) -> Unit,
-                           controller: ObdController, onMessage: (String) -> Unit, exportBackup: () -> Unit, importBackup: () -> Unit) {
+                           controller: ObdController, onMessage: (String) -> Unit, exportBackup: () -> Unit, importBackup: () -> Unit, refreshPermissionStatus: () -> Unit, jumpToAutomation: Boolean, consumedJump: () -> Unit) {
     val report = state.capabilityReport ?: lastReport
     val statuses = when (state.phase) {
         Phase.CONNECTED -> state.capabilities
@@ -366,7 +400,11 @@ private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: Settin
         Phase.CONNECTING -> emptyMap()
     }
     val effective = CapabilityLogic.enabledSelection(s.logged, statuses)
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(jumpToAutomation) {
+        if (jumpToAutomation) { listState.scrollToItem(3); consumedJump() }
+    }
+    LazyColumn(Modifier.fillMaxSize(), state = listState, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
         item { Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
         item {
             Section("Vehicle profiles") {
@@ -382,7 +420,7 @@ private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: Settin
         }
         item {
             Section("Automatic recording") {
-                AutoRecordingPanel(controller, state.phase, onMessage)
+                AutoRecordingPanel(controller, state.phase, onMessage, refreshPermissionStatus)
             }
         }
         item {

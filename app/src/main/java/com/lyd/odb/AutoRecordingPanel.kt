@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 
 @Composable
-internal fun AutoRecordingPanel(controller: ObdController, phase: Phase, message: (String) -> Unit) {
+internal fun AutoRecordingPanel(controller: ObdController, phase: Phase, message: (String) -> Unit, refreshPermissions: () -> Unit) {
     val context = LocalContext.current
     val profiles by controller.vehicles.state.collectAsState()
     val profile = profiles.active
@@ -42,12 +42,14 @@ internal fun AutoRecordingPanel(controller: ObdController, phase: Phase, message
         runCatching { controller.adapters() }.onSuccess { devices = it; deviceError = null }
             .onFailure { deviceError = it.message ?: "Unable to list paired devices" }
         revision++
+        refreshPermissions()
     }
     val bluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++ }
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++; refreshPermissions() }
     val associate = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
         associationPending = false
         revision++
+        refreshPermissions()
         if (!companionAuthorized(context, config.triggerAddress)) message("Background authorization was not granted. Notification-triggered starts remain available.")
     }
     val canEdit = phase == Phase.DISCONNECTED
