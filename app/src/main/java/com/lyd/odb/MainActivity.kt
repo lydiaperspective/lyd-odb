@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = appColors) {
-                ObdApp(controller, ::openPicker, ::disconnect, ::share, ::toast)
+                ObdApp(controller, ::openPicker, ::disconnect, ::share, ::shareCapabilities, ::toast)
                 if (pickerOpen) AdapterPicker(adapters, adaptersError, controller.store.settings.collectAsState().value.adapterAddress,
                     onRefresh = ::openPicker,
                     onPair = { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
@@ -122,6 +122,28 @@ class MainActivity : ComponentActivity() {
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
+    private fun shareCapabilities(report: CapabilityReport) {
+        val content = buildString {
+            appendLine("LYD OBD adapter capability report")
+            appendLine("Tested UTC: ${report.testedAt}")
+            appendLine("Adapter: ${report.adapterId ?: "Unknown"}")
+            appendLine("Description: ${report.adapterDescription ?: "Unknown"}")
+            appendLine("Protocol: ${report.protocol ?: "Unknown"} (${report.protocolNumber ?: "Unknown"})")
+            appendLine("Adapter-reported voltage: ${report.voltage?.let { "$it V" } ?: "Not reported"}")
+            appendLine("Vehicle identification: ${if (report.identity != null) "VIN verified (not included)" else "Unverified"}")
+            appendLine()
+            appendLine("Live data:")
+            Signal.entries.forEach { appendLine("${it.title}: ${report.signals[it]?.label ?: "Not tested"}") }
+            appendLine()
+            appendLine("Diagnostic capabilities:")
+            report.checks.forEach { appendLine("${it.title}: ${it.status.label} — ${it.detail}") }
+        }
+        runCatching {
+            val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, content)
+            startActivity(Intent.createChooser(intent, "Share adapter capability report"))
+        }.onFailure { toast("Unable to share report: ${it.message}") }
+    }
+
     private fun share(name: String) {
         val file = controller.logFile(name) ?: run { toast("Log no longer exists"); return }
         runCatching {
@@ -137,11 +159,12 @@ private enum class Tab(val label: String, val symbol: String) {
     DASHBOARD("Dashboard", "◴"), FAULTS("Faults", "⚠"), LOGS("Logs", "▤"), SETTINGS("Settings", "⚙")
 }
 @Composable
-private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnect: () -> Unit, onShare: (String) -> Unit, onMessage: (String) -> Unit) {
+private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnect: () -> Unit, onShare: (String) -> Unit, onShareCapabilities: (CapabilityReport) -> Unit, onMessage: (String) -> Unit) {
     val state by controller.state.collectAsState()
     val settings by controller.store.settings.collectAsState()
     val logs by controller.logs.collectAsState()
     val scans by controller.diagnostics.scans.collectAsState()
+    val reports by controller.capabilityStore.reports.collectAsState()
     var tab by rememberSaveable { mutableStateOf(Tab.DASHBOARD) }
     Scaffold(
         containerColor = appColors.background,
@@ -177,7 +200,9 @@ private fun ObdApp(controller: ObdController, onConnect: () -> Unit, onDisconnec
                         export = { scan -> runCatching { controller.diagnostics.export(scan) }.onSuccess(onShare).onFailure { onMessage("Export failed: ${it.message}") } },
                         exportAll = { runCatching { controller.diagnostics.exportAll() }.onSuccess(onShare).onFailure { onMessage("Export failed: ${it.message}") } },
                         delete = { id -> if (!controller.diagnostics.delete(id)) onMessage("Unable to delete scan") })
-                    Tab.SETTINGS -> SettingsScreen(settings, state, controller.store, onConnect)
+                    Tab.SETTINGS -> SettingsScreen(settings, state, controller.store, onConnect,
+                        reports.firstOrNull { it.address == (state.adapterAddress ?: settings.adapterAddress) },
+                        { controller.requestCapabilityTest()?.let(onMessage) }, onShareCapabilities)
                 }
             }
         }
@@ -194,7 +219,7 @@ private fun ConnectionStrip(state: ConnectionState) {
             Column(Modifier.weight(1f)) {
                 Text(state.message, color = color, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 if (state.phase == Phase.CONNECTED) {
-                    val supported = Signal.entries.count { ObdProtocol.available(it, state.supported) }
+                    val supported = CapabilityLogic.actualSupportCount(state.capabilities)
                     Text("$supported supported signals" + (state.sweepMs?.let { " • last sweep ${it} ms" } ?: ""), color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -259,7 +284,8 @@ private fun GaugeCard(gauge: Gauge, reading: Reading?, state: ConnectionState, e
     val status = when {
         state.phase != Phase.CONNECTED -> "Offline"
         state.diagnosticBusy -> "Diagnostic scan"
-        !ObdProtocol.available(signal, state.supported) -> "Not supported"
+        state.capabilities[signal] == CapabilityStatus.UNAVAILABLE -> "Unavailable"
+        reading == null && state.capabilities[signal] == CapabilityStatus.UNKNOWN -> "Not verified"
         reading == null && signal == Signal.ECONOMY && state.readings[Signal.SPEED]?.value == 0.0 -> "Stationary"
         reading == null -> "No reading"
         reading.estimated -> "Estimated"
@@ -327,23 +353,33 @@ private fun GaugeDialog(existing: Gauge?, state: ConnectionState, onDismiss: () 
             Text("Data source", fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Signal.entries.forEach { item ->
-                    Row(Modifier.fillMaxWidth().clickable { signal = item }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = signal == item, onClick = { signal = item })
+                    val status = state.capabilities[item]
+                    val available = state.phase != Phase.CONNECTED || status != CapabilityStatus.UNAVAILABLE
+                    Row(Modifier.fillMaxWidth().clickable(enabled = available) { signal = item }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = signal == item, onClick = { signal = item }, enabled = available)
                         Column(Modifier.weight(1f)) {
-                            Text(item.title)
-                            Text(item.unit + if (state.phase == Phase.CONNECTED && !ObdProtocol.available(item, state.supported)) " • Not supported" else "",
+                            Text(item.title, color = if (available) MaterialTheme.colorScheme.onSurface else Muted)
+                            Text(item.unit + if (state.phase == Phase.CONNECTED) " • ${status?.label ?: "Not verified"}" else "",
                                 color = Muted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
             }
         }
-    }, confirmButton = { Button(onClick = { onSave(existing?.copy(signal = signal, type = type) ?: Gauge(signal = signal, type = type)) }) { Text("Save") } },
+    }, confirmButton = { Button(onClick = { onSave(existing?.copy(signal = signal, type = type) ?: Gauge(signal = signal, type = type)) }, enabled = state.phase != Phase.CONNECTED || state.capabilities[signal] != CapabilityStatus.UNAVAILABLE) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 
 @Composable
-private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: SettingsStore, onConnect: () -> Unit) {
+private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: SettingsStore, onConnect: () -> Unit,
+                           lastReport: CapabilityReport?, testCapabilities: () -> Unit, shareCapabilities: (CapabilityReport) -> Unit) {
+    val report = state.capabilityReport ?: lastReport
+    val statuses = when (state.phase) {
+        Phase.CONNECTED -> state.capabilities
+        Phase.DISCONNECTED -> report?.signals.orEmpty()
+        Phase.CONNECTING -> emptyMap()
+    }
+    val effective = CapabilityLogic.enabledSelection(s.logged, statuses)
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
         item { Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
         item {
@@ -361,6 +397,11 @@ private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: Settin
             }
         }
         item {
+            Section("Adapter capabilities") {
+                CapabilityPanel(state, report, statuses, testCapabilities, shareCapabilities)
+            }
+        }
+        item {
             Section("Sampling interval") {
                 Text("Target once every ${s.intervalMs / 1000.0} s", color = Mint, fontWeight = FontWeight.SemiBold)
                 val intervals = listOf(250L, 500L, 1000L, 2000L, 5000L)
@@ -375,26 +416,27 @@ private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: Settin
             }
         }
         item {
-            Text("Logging signals (${s.logged.size})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-            Text(if (state.logging) "Stop recording to change the columns." else "Only checked signals are written to CSV. Dashboard displays are configured separately.",
+            Text("Logging signals (${effective.size})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+            Text(if (state.logging) "Stop recording to change the columns." else "Only checked signals are written to CSV. Unavailable signals are automatically excluded for this profile.",
                 color = Muted, style = MaterialTheme.typography.bodySmall)
         }
         items(Signal.entries, key = { it.name }) { signal ->
-            val checked = signal in s.logged
+            val status = statuses[signal]
+            val unavailable = status == CapabilityStatus.UNAVAILABLE
+            val checked = signal in effective
+            val enabled = !unavailable && !state.logging && !state.capabilityTesting
             val toggle = { value: Boolean -> store.update { it.copy(logged = if (value) it.logged + signal else it.logged - signal) } }
             Surface(color = SurfaceDark, shape = MaterialTheme.shapes.medium) {
-                Row(Modifier.fillMaxWidth().clickable(enabled = !state.logging) { toggle(!checked) }.padding(horizontal = 12.dp, vertical = 3.dp),
+                Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { toggle(!checked) }.padding(horizontal = 12.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(signal.title)
-                        val availability = when {
-                            state.phase != Phase.CONNECTED -> "Check after connecting"
-                            ObdProtocol.available(signal, state.supported) -> "Supported"
-                            else -> "Not supported"
-                        }
-                        Text("${signal.unit} • $availability", style = MaterialTheme.typography.bodySmall, color = Muted)
+                        Text(signal.title, color = if (unavailable) Muted else MaterialTheme.colorScheme.onSurface)
+                        val availability = status?.label ?: "Check after connecting"
+                        Text("${signal.unit} • $availability", style = MaterialTheme.typography.bodySmall,
+                            color = if (unavailable) Amber else Muted)
+                        if (unavailable && signal in s.logged) Text("Automatically excluded", color = Muted, style = MaterialTheme.typography.labelSmall)
                     }
-                    Checkbox(checked = checked, onCheckedChange = toggle, enabled = !state.logging)
+                    Checkbox(checked = checked, onCheckedChange = toggle, enabled = enabled)
                 }
             }
         }

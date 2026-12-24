@@ -53,22 +53,12 @@ class ElmTransport {
         }
     }
 
-    suspend fun initialize(): Set<Int> {
+    suspend fun initialize(): PidInventory {
         command("ATZ", 6000)
         for (cmd in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATSP0")) {
             if (!command(cmd).contains("OK", ignoreCase = true)) throw IOException("Adapter does not support $cmd")
         }
-        val supported = mutableSetOf<Int>()
-        for (base in listOf(0x00, 0x20, 0x40, 0x60)) {
-            val raw = command(ObdProtocol.request(base), if (base == 0) 15000 else 4000)
-            if (base == 0 && ObdProtocol.responses(raw, base, 4).isEmpty()) {
-                throw IOException("No OBD-II ECU response. Check ignition and adapter.")
-            }
-            val page = ObdProtocol.supported(raw, base)
-            supported.addAll(page)
-            if (base + 32 !in page) break
-        }
-        return supported
+        return PidInventory.discover { base -> command(ObdProtocol.request(base), if (base == 0) 15000 else 4000) }
     }
 
     fun close() {

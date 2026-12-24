@@ -1,0 +1,62 @@
+package com.lyd.odb
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+
+/** Adapter/VIN-scoped capability history. Only a VIN hash and last six characters are stored. */
+class CapabilityStore(context: Context) {
+    private val prefs = context.getSharedPreferences("adapter_capabilities", Context.MODE_PRIVATE)
+    private val _reports = MutableStateFlow(load())
+    val reports = _reports.asStateFlow()
+
+    fun lastFor(address: String?): CapabilityReport? = _reports.value.firstOrNull { it.address == address }
+    fun matching(address: String, identity: VehicleIdentity?): CapabilityReport? =
+        identity?.let { id -> _reports.value.firstOrNull { it.address == address && it.identity?.key == id.key } }
+    fun hasIdentifiedProfile(address: String): Boolean = _reports.value.any { it.address == address && it.identity != null }
+
+    fun save(report: CapabilityReport) {
+        val updated = (listOf(report) + _reports.value.filterNot {
+            it.address == report.address && it.identity?.key == report.identity?.key
+        }).take(40)
+        val json = JSONArray().apply { updated.forEach { put(encode(it)) } }
+        check(prefs.edit().putString("reports", json.toString()).commit()) { "Could not save capability results" }
+        _reports.value = updated
+    }
+
+    private fun load(): List<CapabilityReport> = runCatching {
+        val a = JSONArray(prefs.getString("reports", "[]"))
+        (0 until a.length()).mapNotNull { i -> runCatching { decode(a.getJSONObject(i)) }.getOrNull() }
+    }.getOrDefault(emptyList())
+
+    private fun encode(r: CapabilityReport): JSONObject = JSONObject()
+        .put("address", r.address).put("vinKey", r.identity?.key ?: JSONObject.NULL)
+        .put("vinSuffix", r.identity?.suffix ?: JSONObject.NULL).put("time", r.testedAt.toString())
+        .put("adapterId", r.adapterId ?: JSONObject.NULL).put("description", r.adapterDescription ?: JSONObject.NULL)
+        .put("protocol", r.protocol ?: JSONObject.NULL).put("protocolNumber", r.protocolNumber ?: JSONObject.NULL)
+        .put("voltage", r.voltage ?: JSONObject.NULL)
+        .put("signals", JSONObject().apply { r.signals.forEach { (key, value) -> put(key.name, value.name) } })
+        .put("checks", JSONArray().apply { r.checks.forEach {
+            put(JSONObject().put("title", it.title).put("status", it.status.name).put("detail", it.detail))
+        } })
+
+    private fun decode(o: JSONObject): CapabilityReport {
+        fun str(key: String) = if (o.isNull(key)) null else o.getString(key)
+        val identity = str("vinKey")?.let { key -> VehicleIdentity(key, str("vinSuffix").orEmpty()) }
+        val statuses = o.getJSONObject("signals")
+        val signals = Signal.entries.mapNotNull { s ->
+            if (!statuses.has(s.name)) null else runCatching { s to CapabilityStatus.valueOf(statuses.getString(s.name)) }.getOrNull()
+        }.toMap()
+        val checks = o.getJSONArray("checks")
+        return CapabilityReport(o.getString("address"), identity, Instant.parse(o.getString("time")),
+            str("adapterId"), str("description"), str("protocol"), str("protocolNumber"),
+            if (o.isNull("voltage")) null else o.getDouble("voltage"), signals,
+            (0 until checks.length()).map { i ->
+                val row = checks.getJSONObject(i)
+                CapabilityCheck(row.getString("title"), CapabilityStatus.valueOf(row.getString("status")), row.getString("detail"))
+            })
+    }
+}

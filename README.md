@@ -5,7 +5,8 @@ An Android OBD-II live dashboard and data logger, developed for the owner's **20
 ## Features
 
 - Connect to a paired Bluetooth Classic serial-port (SPP) ELM327-compatible adapter; automatic OBD protocol selection.
-- Discover SAE Mode 01 PIDs reported by the connected ECU, including additional PID pages.
+- Discover SAE Mode 01 PIDs reported by the connected ECU, including additional PID pages; missing continuation replies remain inconclusive.
+- Settings → Adapter capabilities: run a read-only capability test, save the adapter/vehicle report, retest and share results. Confirmed unavailable signals are automatically unchecked and excluded from recording/polling for that profile.
 - Live dashboard: independently add, change, remove and reorder numeric cards and arc dials. Layout is saved locally.
 - Select which signals are recorded and the target sampling interval (250 ms–5 s). Only selected logging columns are saved; live display signals and calculation dependencies may also be queried.
 - Start/stop a recording manually; background connection via a foreground service, with a partial wake lock only while recording. CSV files are local and can be exported or deleted from Logs.
@@ -24,6 +25,22 @@ An Android OBD-II live dashboard and data logger, developed for the owner's **20
 6. Disconnect the app and remove the adapter when not in use, especially if it remains powered with the ignition off.
 
 Use or adjust the app only when safely parked. No internet access is required or requested by the app.
+
+## Adapter capability testing
+
+With the car safely parked, ignition ON (preferably engine OFF), connect to the Bluetooth reader, stop recording if active, then open **Settings → Adapter capabilities → Test adapter capabilities**.
+
+The test reads the adapter's reported identification, protocol, voltage and CAN-header visibility; requests the standard PID support pages and attempts each live-data signal; checks the response to stored/pending/permanent DTC requests, MIL/readiness status, freeze-frame support, CAN onboard monitor support, VIN and calibration information. This is a read-only discovery operation: no code clearing, actuator control, ECU programming or probing of arbitrary proprietary requests. A response to standard diagnostics or CAN headers does not establish Hyundai-specific bidirectional support.
+
+Result categories:
+- **Verified:** a valid reading was received (or the required inputs for a calculated signal were verified).
+- **Advertised:** the ECU advertises this PID, but no successful sample has been verified.
+- **Unavailable:** a valid supported-PID bitmap indicates the PID is not present and no successful sample overrode it; excluded from polling/CSV and unchecked/disabled in logging settings.
+- **Inconclusive:** the ECU or adapter could not establish support, e.g. an advertised continuation bitmap is missing or no freeze frame is stored. These data sources remain selectable so a temporary missing response does not permanently disable them.
+
+The report is stored locally per Bluetooth adapter and vehicle identity, if a valid unambiguous VIN is available. Only a VIN hash and its final six characters are stored; the full VIN and Bluetooth address are omitted from the shareable text report. If the VIN cannot be confirmed, the report remains historical after disconnect and fresh ECU discovery is used on reconnect. Saved profiles are reused only when the adapter and VIN match; fresh advertised support overrides an older negative. User selection preferences are retained globally, so a source that becomes available again can be restored automatically. Existing gauges are preserved and marked unavailable when appropriate. Retesting replaces the matching profile. The saved report's date is visible and a disconnected report is explicitly historical.
+
+The test pauses normal live polling and cannot run during a drive recording. If the transport breaks mid-test, a partial probe does not replace the previous saved result.
 
 ## Available signals
 
@@ -65,7 +82,7 @@ Standard ELM327 Bluetooth Classic is the initial transport. BLE-only and Wi-Fi a
 
 ## Testing status
 
-The project includes JVM tests covering PID decoding, capability bitmaps, missing data, fuel calculations, polling dependencies, CAN and legacy DTC decoding, malformed data, ECU identities, complete and incomplete scans, clear acknowledgements, engine-off gating, and pre-clear storage failures. Device/vehicle testing with the actual adapter is still required.
+The project includes JVM tests covering PID decoding, capability bitmaps, missing data, fuel calculations, polling dependencies, CAN and legacy DTC decoding, malformed data, ECU identities, complete and incomplete scans, clear acknowledgements, engine-off gating, and pre-clear storage failures, capability bitmap discovery, missing pages, verified sample overrides, calculated-source availability, VIN parsing, and read-only probe sequencing. Device/vehicle testing with the actual adapter is still required.
 
 ## Obtainium and release signing
 

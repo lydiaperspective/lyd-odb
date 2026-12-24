@@ -109,6 +109,39 @@ object FaultDecoder {
         return FaultResult(category, status, faults.toList(), raw.take(4096))
     }
 
+    /** Detect a valid application payload for purely read-only capability checks. */
+    fun hasPayload(raw: String, bus: ObdBus, request: String, prefix: List<Int>, minimum: Int): Boolean =
+        bus != ObdBus.UNKNOWN && assemble(raw, bus, request).messages.any {
+            it.data.size >= minimum && it.data.take(prefix.size) == prefix
+        }
+
+    fun hasHeaderedPayload(raw: String, bus: ObdBus, request: String, prefix: List<Int>, minimum: Int): Boolean =
+        bus.isCan && assemble(raw, bus, request).messages.any {
+            it.ecu != null && it.data.size >= minimum && it.data.take(prefix.size) == prefix
+        }
+
+    /** Require a complete, unambiguous 17-character VIN, never an invented match. */
+    fun vehicleVin(raw: String, bus: ObdBus): String? {
+        if (bus == ObdBus.UNKNOWN) return null
+        val parsed = assemble(raw, bus, "0902")
+        if (parsed.incomplete || parsed.noData) return null
+        val payloads = parsed.messages.map { it.data }
+        val vin = if (bus.isCan) {
+            val candidates = payloads.mapNotNull { data ->
+                if (data.size < 20 || data.take(3) != listOf(0x49, 0x02, 0x01)) null
+                else data.subList(3, 20).map { it.toChar() }.joinToString("")
+            }.distinct()
+            if (candidates.size != 1 || payloads.any { it.size < 20 || it.take(3) != listOf(0x49, 0x02, 0x01) }) return null
+            candidates.single()
+        } else {
+            val parts = payloads.filter { it.size >= 7 && it.take(2) == listOf(0x49, 0x02) }
+            if (parts.size != 5 || parts.map { it[2] }.sorted() != (1..5).toList()) return null
+            parts.sortedBy { it[2] }.flatMap { it.subList(3, 7) }.dropWhile { it == 0 }
+                .map { it.toChar() }.joinToString("")
+        }
+        return vin.takeIf { it.matches(Regex("[A-HJ-NPR-Z0-9]{17}")) }
+    }
+
     /** Require positive acknowledgement; a missing or negative response is never success. */
     fun clearAcknowledged(raw: String, bus: ObdBus): Boolean {
         val parsed = assemble(raw, bus, "04")
@@ -137,7 +170,7 @@ object FaultDecoder {
             numbered = null
             numberedInvalid = false
         }
-        val response = (request.toInt(16) + 0x40)
+        val response = (request.take(2).toInt(16) + 0x40)
         for (line in raw.uppercase(Locale.US).split(Regex("[\\r\\n>]+"))) {
             val s = line.trim().replace(Regex("\\s+"), "")
             if (s.isEmpty() || s == request || s == "SEARCHING..." || s == "BUSINIT:OK") continue
