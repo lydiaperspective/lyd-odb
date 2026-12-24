@@ -140,7 +140,7 @@ The project includes JVM tests covering PID decoding, capability bitmaps, missin
 
 ## Obtainium and release signing
 
-The **Publish signed Android release** workflow runs on main pushes and manual dispatch. It assigns a monotonically increasing version code (10000 + release workflow run number), version name `0.1.<run number>`, and release tag `v0.1.<run number>`. It runs the release unit tests, builds the signed universal APK, verifies the signature, and publishes it as a normal GitHub Release. Automatic runs skip publication until signing secrets are present.
+The **Publish signed Android release** workflow runs on main pushes and manual dispatch. It assigns a monotonically increasing version code (10000 + release workflow run number), version name `0.1.<run number>`, and release tag `v0.1.<run number>`. It runs release unit tests, builds and verifies the signed universal APK, uploads the verified APK as a run-specific artifact, and publishes it as a normal GitHub Release. Debug and signed builds from different commits may run concurrently, subject to GitHub runner limits. Only the publication job is serialized; it checks the newest published version number and skips a stale release if a newer successful version has already been published. Automatic runs skip publication until signing secrets are present.
 
 Create an app-specific release keystore once (keep a secure offline backup of it and its password). For example, on Linux/macOS with JDK 17 installed:
 

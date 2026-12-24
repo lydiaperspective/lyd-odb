@@ -4,14 +4,14 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: write
-concurrency:
-  group: lyd-odb-release
-  cancel-in-progress: false
+  contents: read
 jobs:
-  release:
+  build:
+    name: Build and verify signed APK
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.signing.outputs.ready }}
     steps:
       - name: Check signing configuration
         id: signing
@@ -63,16 +63,58 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/lyd-odb-$version.apk"
-      - name: Publish GitHub Release
+          (cd dist && sha256sum "lyd-odb-$version.apk" > SHA256SUMS)
+      - name: Upload verified APK
         if: steps.signing.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-apk-${{ github.run_number }}
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish latest signed release
+    needs: build
+    if: needs.build.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # Builds from different commits run in parallel. Only the release-writing
+    # step is serialized (the original group also protects in-flight older workflows).
+    concurrency:
+      group: lyd-odb-release
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Download verified APK
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-apk-${{ github.run_number }}
+          path: dist
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           version="0.1.$GITHUB_RUN_NUMBER"
           tag="v$version"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release already exists; keeping the original signed APK."
-          else
-            gh release create "$tag" "dist/lyd-odb-$version.apk" \
-              --target "$GITHUB_SHA" --title "LYD OBD $version" --generate-notes --latest
+          (cd dist && sha256sum -c SHA256SUMS)
+
+          # Queue order is build-completion order, not necessarily push order.
+          # Never make an older build the latest release, even if it finishes last.
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+          newest=0
+          while IFS= read -r existing; do
+            if [[ "$existing" =~ ^v0\.1\.([0-9]+)$ ]]; then
+              n=$((10#${BASH_REMATCH[1]}))
+              if (( n > newest )); then newest=$n; fi
+            fi
+          done <<< "$tags"
+          if (( newest >= GITHUB_RUN_NUMBER )); then
+            echo "::notice::Release v0.1.$newest is already published; retaining this run's verified APK as an Actions artifact."
+            exit 0
           fi
+          gh release create "$tag" "dist/lyd-odb-$version.apk" \
+            --target "$GITHUB_SHA" --title "LYD OBD $version" --generate-notes --latest
