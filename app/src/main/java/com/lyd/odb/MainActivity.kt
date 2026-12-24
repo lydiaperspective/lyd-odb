@@ -281,6 +281,7 @@ private fun ConnectionStrip(state: ConnectionState) {
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 Text(state.message, color = color, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                state.autoRecordError?.let { Text(it, color = Amber, style = MaterialTheme.typography.bodySmall) }
                 if (state.phase == Phase.CONNECTED) {
                     val supported = CapabilityLogic.actualSupportCount(state.capabilities)
                     Text("$supported supported signals" + (state.sweepMs?.let { " • last sweep ${it} ms" } ?: ""), color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -377,6 +378,11 @@ private fun SettingsScreen(s: ObdSettings, state: ConnectionState, store: Settin
                 Text(s.adapterAddress?.let { "Last connected: $it" } ?: "No adapter saved", color = Muted)
                 Text("Pair your Bluetooth Classic ELM327-compatible reader in Android Bluetooth settings first.", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = onConnect, enabled = state.phase == Phase.DISCONNECTED) { Text("Choose paired adapter") }
+            }
+        }
+        item {
+            Section("Automatic recording") {
+                AutoRecordingPanel(controller, state.phase, onMessage)
             }
         }
         item {

@@ -19,7 +19,7 @@ internal fun vehicleRelativeRoot(id: String): String {
     require(validVehicleId(id))
     return if (id == DEFAULT_VEHICLE_ID) "" else "vehicles/$id"
 }
-data class VehicleProfile(val id: String = UUID.randomUUID().toString(), val name: String, val details: String = "")
+data class VehicleProfile(val id: String = UUID.randomUUID().toString(), val name: String, val details: String = "", val autoStart: AutoStartConfig = AutoStartConfig())
 data class VehicleProfiles(val profiles: List<VehicleProfile>, val activeId: String) {
     val active get() = profiles.first { it.id == activeId }
     companion object {
@@ -35,22 +35,34 @@ internal class VehicleStorage(private val context: Context, val id: String) {
 }
 internal object VehicleCodec {
     fun encode(v: VehicleProfiles) = JSONObject().put("active", v.activeId).put("profiles", JSONArray().apply {
-        v.profiles.forEach { p -> put(JSONObject().put("id", p.id).put("name", p.name).put("details", p.details)) }
+        v.profiles.forEach { p -> put(JSONObject().put("id", p.id).put("name", p.name).put("details", p.details)
+            .put("autoStart", JSONObject().put("enabled", p.autoStart.enabled)
+                .put("triggerAddress", p.autoStart.triggerAddress ?: JSONObject.NULL).put("triggerName", p.autoStart.triggerName)
+                .put("adapterAddress", p.autoStart.adapterAddress ?: JSONObject.NULL).put("adapterName", p.autoStart.adapterName)
+                .put("record", p.autoStart.record).put("disconnectOnTriggerLoss", p.autoStart.disconnectOnTriggerLoss))) }
     })
     fun decode(o: JSONObject): VehicleProfiles {
         val a = o.getJSONArray("profiles")
         require(a.length() in 1..100)
         val profiles = (0 until a.length()).map { i ->
             val p = a.getJSONObject(i)
-            VehicleProfile(p.getString("id"), p.getString("name"), p.getString("details")).also(::validate)
+            val a = p.optJSONObject("autoStart")
+            val auto = if (a == null) AutoStartConfig() else AutoStartConfig(
+                a.optBoolean("enabled"), if (a.isNull("triggerAddress")) null else a.getString("triggerAddress"), a.optString("triggerName"),
+                if (a.isNull("adapterAddress")) null else a.getString("adapterAddress"), a.optString("adapterName"),
+                a.optBoolean("record", true), a.optBoolean("disconnectOnTriggerLoss", true)
+            )
+            VehicleProfile(p.getString("id"), p.getString("name"), p.getString("details"), auto).also(::validate)
         }
         require(profiles.map { it.id }.distinct().size == profiles.size)
+        require(uniqueTriggers(profiles)) { "A Bluetooth trigger cannot automatically select multiple vehicles" }
         val active = o.getString("active")
         require(profiles.any { it.id == active })
         return VehicleProfiles(profiles, active)
     }
     fun validate(p: VehicleProfile) {
         require(validVehicleId(p.id) && p.name.isNotBlank() && p.name.length <= 100 && p.details.length <= 500)
+        validateAutoStart(p)
     }
 }
 class VehicleStore(context: Context) {
@@ -81,6 +93,7 @@ class VehicleStore(context: Context) {
         persist(old.copy(profiles = old.profiles.map { if (it.id == profile.id) profile else it }))
     }
     private fun persist(v: VehicleProfiles) {
+        require(uniqueTriggers(v.profiles)) { "This Bluetooth trigger is already assigned to another enabled vehicle" }
         val stream = atomic.startWrite()
         try { stream.write(VehicleCodec.encode(v).toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) }
         catch (e: Exception) { atomic.failWrite(stream); throw e }

@@ -32,14 +32,36 @@ class ConnectionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val address = intent?.getStringExtra(EXTRA_ADDRESS)
-        if (address == null) {
-            stopSelf()
+        if (intent?.action == ACTION_RECORD_START || intent?.action == ACTION_RECORD_STOP) {
+            if (controller.state.value.phase != Phase.CONNECTED) {
+                if (controller.state.value.phase == Phase.DISCONNECTED) stopSelf()
+                return START_NOT_STICKY
+            }
+            if (intent?.action == ACTION_RECORD_STOP) controller.stopLog()
+            else controller.startLog()?.let { AutoStartNotifications.notice(this, "Recording not started", it) }
             return START_NOT_STICKY
         }
+        val address = intent?.getStringExtra(EXTRA_ADDRESS)
+        val automatic = intent?.action == ACTION_AUTO_CONNECT
+        // An automatic trigger never interrupts an existing connection or recording.
+        if (controller.state.value.phase != Phase.DISCONNECTED) return START_NOT_STICKY
         startForeground(1, notification(ConnectionState(Phase.CONNECTING, "Connecting…")))
+        if (address == null || controller.backupBusy.value) { stopSelf(); return START_NOT_STICKY }
+        val autoConfig = if (automatic) {
+            val trigger = intent?.getStringExtra(EXTRA_TRIGGER)
+            val vehicle = trigger?.let { controller.vehicles.state.value.matchTrigger(it) }
+            if (vehicle == null || vehicle.id != intent?.getStringExtra(EXTRA_VEHICLE_ID) ||
+                !vehicle.autoStart.adapterAddress.equals(address, true)) { stopSelf(); return START_NOT_STICKY }
+            val failure = controller.selectVehicle(vehicle.id)
+            if (failure != null) { AutoStartNotifications.notice(this, "Automatic connection unavailable", failure); stopSelf(); return START_NOT_STICKY }
+            AutoStartNotifications.cancel(this, vehicle)
+            vehicle.autoStart
+        } else null
         scope.coroutineContext.cancelChildren()
-        controller.connect(address) { stopSelf() }
+        controller.connect(address, autoConfig) {
+            if (controller.state.value.phase == Phase.DISCONNECTED) AutoStartNotifications.ended(this, controller.state.value.message)
+            stopSelf()
+        }
         scope.launch {
             controller.state.collectLatest {
                 wakeLock?.let { lock ->
@@ -72,11 +94,16 @@ class ConnectionService : Service() {
     private fun notification(state: ConnectionState): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this, 1, Intent(this, ConnectionService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(this, "obd_connection").setSmallIcon(R.drawable.ic_obd)
-            .setContentTitle("LYD OBD")
-            .setContentText(if (state.logging) "Recording vehicle data • ${state.samples} samples" else state.message)
+        val startRecord = PendingIntent.getService(this, 4, Intent(this, ConnectionService::class.java).setAction(ACTION_RECORD_START), PendingIntent.FLAG_IMMUTABLE)
+        val stopRecord = PendingIntent.getService(this, 5, Intent(this, ConnectionService::class.java).setAction(ACTION_RECORD_STOP), PendingIntent.FLAG_IMMUTABLE)
+        val builder = NotificationCompat.Builder(this, "obd_connection").setSmallIcon(R.drawable.ic_obd)
+            .setContentTitle("LYD OBD • ${controller.vehicles.state.value.active.name}")
+            .setContentText(if (state.logging) "Recording vehicle data • ${state.samples} samples" else state.autoRecordError ?: state.message)
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
-            .addAction(0, "Disconnect", stop).build()
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        if (state.logging) builder.addAction(0, "Stop recording", stopRecord)
+        else if (state.phase == Phase.CONNECTED && !state.diagnosticBusy) builder.addAction(0, "Start recording", startRecord)
+        return builder.addAction(0, "Disconnect", stop).build()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -90,6 +117,11 @@ class ConnectionService : Service() {
     }
     companion object {
         const val EXTRA_ADDRESS = "address"
+        const val EXTRA_TRIGGER = "trigger"
+        const val EXTRA_VEHICLE_ID = "vehicle_id"
+        const val ACTION_AUTO_CONNECT = "com.lyd.odb.AUTO_CONNECT"
+        const val ACTION_RECORD_START = "com.lyd.odb.RECORD_START"
+        const val ACTION_RECORD_STOP = "com.lyd.odb.RECORD_STOP"
         const val ACTION_STOP = "com.lyd.odb.DISCONNECT"
     }
 }

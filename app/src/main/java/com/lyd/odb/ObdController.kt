@@ -30,7 +30,10 @@ data class ConnectionState(
     val samples: Long = 0,
     val activeLog: String? = null,
     val diagnosticBusy: Boolean = false,
-    val diagnosticMessage: String? = null
+    val diagnosticMessage: String? = null,
+    val automaticTrigger: String? = null,
+    val stopOnTriggerLoss: Boolean = false,
+    val autoRecordError: String? = null
 )
 data class SavedLog(val name: String, val bytes: Long, val modified: Long)
 data class Adapter(val name: String, val address: String)
@@ -127,10 +130,10 @@ class ObdController(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun connect(address: String, onEnded: () -> Unit) {
+    fun connect(address: String, auto: AutoStartConfig? = null, onEnded: () -> Unit) {
         if (backupBusy.value) { onEnded(); return }
         disconnect()
-        _state.value = ConnectionState(Phase.CONNECTING, "Connecting to adapter…")
+        _state.value = ConnectionState(Phase.CONNECTING, "Connecting to adapter…", automaticTrigger = auto?.triggerAddress, stopOnTriggerLoss = auto?.disconnectOnTriggerLoss == true)
         val link = ElmTransport()
         transport = link
         session = scope.launch {
@@ -148,8 +151,12 @@ class ObdController(private val context: Context) {
                 } else null
                 _state.value = ConnectionState(phase = Phase.CONNECTED, message = "Connected to vehicle",
                     supported = inventory.advertised, adapterAddress = address,
-                    capabilities = CapabilityLogic.current(inventory, saved), capabilityReport = saved)
+                    capabilities = CapabilityLogic.current(inventory, saved), capabilityReport = saved,
+                    automaticTrigger = auto?.triggerAddress, stopOnTriggerLoss = auto?.disconnectOnTriggerLoss == true)
                 store.update { it.copy(adapterAddress = address) }
+                if (auto?.record == true) {
+                    startLog()?.let { error -> _state.update { it.copy(autoRecordError = error) } }
+                }
                 val runner = DiagnosticRunner({ command -> link.command(command) }, diagnostics::save)
                 val evaluator = WarningEvaluator()
                 warningEvaluator = evaluator
@@ -347,7 +354,7 @@ class ObdController(private val context: Context) {
                 file.delete()
                 throw e
             }
-            _state.update { it.copy(logging = true, samples = 0, activeLog = name) }
+            _state.update { it.copy(logging = true, samples = 0, activeLog = name, autoRecordError = null) }
             refreshLogs()
             null
         } catch (e: Exception) {
