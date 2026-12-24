@@ -62,7 +62,7 @@ Create an app-specific release keystore once (keep a secure offline backup of it
 
 ```sh
 keytool -genkeypair -v -keystore lyd-odb-release.jks -storetype PKCS12 \
-  -alias lyd-odb -keyalg RSA -keysize 2048 -validity 10000
+  -alias lyd-dev -keyalg RSA -keysize 2048 -validity 10000
 base64 -w0 lyd-odb-release.jks > lyd-odb-release.base64
 ```
 
@@ -74,7 +74,7 @@ Add these **repository secrets** under [Settings → Secrets and variables → A
 | --- | --- |
 | `ANDROID_KEYSTORE_BASE64` | Base64 text of keystore |
 | `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
-| `ANDROID_KEY_ALIAS` | `lyd-odb` (or your existing alias) |
+| `ANDROID_KEY_ALIAS` | `lyd-dev` |
 | `ANDROID_KEY_PASSWORD` | Key password (same as store password for the PKCS12 example) |
 
 Never commit the keystore, secret values, or generated base64 file. After adding secrets, run [Publish signed Android release](https://github.com/lydiaperspective/lyd-odb/actions/workflows/release.yml) manually once. In Obtainium, add the repository URL:
